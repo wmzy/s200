@@ -128,9 +128,12 @@ function pick(
   const ranges = parseRanges(header);
   let best: { candidate: string; q: number } | undefined;
   for (const candidate of provided) {
+    // One lowering per candidate, not per (candidate, range) pair — the
+    // inner loop can run N×M times per request on the compress path.
+    const lowered = candidate.toLowerCase();
     let decision: { q: number; spec: number } | undefined;
     for (const range of ranges) {
-      if (!matches(range.value, candidate.toLowerCase())) continue;
+      if (!matches(range.value, lowered)) continue;
       const spec = specificityOf(range.value);
       if (decision === undefined || spec > decision.spec) {
         decision = { q: range.q, spec };

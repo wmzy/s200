@@ -206,6 +206,13 @@ function runConnection(
   });
   server.addEventListener('close', (event) => {
     for (const cb of session.onClose) cb(event.code, event.reason);
+    // The node bridge's dispatchClose contract: the connection is gone,
+    // so the dispatch arrays (and the handler closures they hold) are
+    // dropped now instead of waiting on GC of the WebSocket object's
+    // listener registrations.
+    session.onClose.length = 0;
+    session.onMessage.length = 0;
+    session.onError.length = 0;
   });
   server.addEventListener('error', (event) => {
     // Workerd's error events carry no guaranteed payload — asError keeps

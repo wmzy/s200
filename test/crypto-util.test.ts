@@ -158,16 +158,18 @@ describe('crypto-util', function () {
     );
   });
 
-  it('imports one HMAC key per (secret, hash, usage), cached', async function () {
-    const signKey = await getHmacKey('cache-me', 'SHA-256', ['sign']);
-    (signKey === (await getHmacKey('cache-me', 'SHA-256', ['sign']))).should.be
+  it('imports one HMAC key per (secret, hash) with both usages, cached', async function () {
+    const key = await getHmacKey('cache-me', 'SHA-256');
+    (key === (await getHmacKey('cache-me', 'SHA-256'))).should.be
       .true;
-    // A different usage list is a different cache entry — and key.
-    const verifyKey = await getHmacKey('cache-me', 'SHA-256', ['sign', 'verify']);
-    (signKey === verifyKey).should.be.false;
-    signKey.extractable.should.be.false;
-    signKey.type.should.equal('secret');
-    Array.from(verifyKey.usages).should.deep.equal(['sign', 'verify']);
+    // Every import carries both usages — jwt's sign and verify paths
+    // (and csrf/cookies) share one entry instead of importing the same
+    // secret twice under usage-split cache keys.
+    Array.from(key.usages).should.deep.equal(['sign', 'verify']);
+    key.extractable.should.be.false;
+    key.type.should.equal('secret');
+    // A different hash is a different import.
+    (key === (await getHmacKey('cache-me', 'SHA-384'))).should.be.false;
   });
 
   it('imports byte secrets as their raw bytes, never re-encoded text', async function () {
@@ -175,12 +177,12 @@ describe('crypto-util', function () {
     // different materials — before raw-byte keying they collided on one
     // import (the bytes were first base64url-encoded into a string).
     const bytes = new Uint8Array([102, 111, 111]); // 'foo', b64url 'Zm9v'
-    const byteKey = await getHmacKey(bytes, 'SHA-256', ['sign']);
+    const byteKey = await getHmacKey(bytes, 'SHA-256');
     // The same material spelled as a string shares one import.
-    (byteKey === (await getHmacKey('foo', 'SHA-256', ['sign']))).should.be
+    (byteKey === (await getHmacKey('foo', 'SHA-256'))).should.be
       .true;
     // The base64url text of the bytes is different material.
-    (byteKey === (await getHmacKey('Zm9v', 'SHA-256', ['sign']))).should.be
+    (byteKey === (await getHmacKey('Zm9v', 'SHA-256'))).should.be
       .false;
   });
 
@@ -190,10 +192,10 @@ describe('crypto-util', function () {
       get: () => undefined,
       set: (key) => seen.push(key),
     };
-    await getHmacKey('top-secret', 'SHA-256', ['sign'], store);
-    await getHmacKey('top-secret', 'SHA-256', ['sign'], store);
+    await getHmacKey('top-secret', 'SHA-256', store);
+    await getHmacKey('top-secret', 'SHA-256', store);
     seen.length.should.equal(2); // get misses, so both calls import+set.
-    seen[0]!.should.match(/^SHA-256:sign:[0-9a-f]{64}$/);
+    seen[0]!.should.match(/^SHA-256:[0-9a-f]{64}$/);
     seen[0]!.should.not.match(/top-secret/);
   });
 
@@ -202,25 +204,25 @@ describe('crypto-util', function () {
     // hit included — paid a full SHA-256 pass rebuilding its cache key.
     const digest = vi.spyOn(crypto.subtle, 'digest');
     try {
-      await getHmacKey('memo-me', 'SHA-256', ['sign']);
-      await getHmacKey('memo-me', 'SHA-256', ['sign']); // key-cache hit
-      await getHmacKey('memo-me', 'SHA-384', ['sign']); // new row, same secret
+      await getHmacKey('memo-me', 'SHA-256');
+      await getHmacKey('memo-me', 'SHA-256'); // key-cache hit
+      await getHmacKey('memo-me', 'SHA-384'); // new row, same secret
       digest.mock.calls.length.should.equal(1);
       // A distinct secret digests on its own.
-      await getHmacKey('memo-me-2', 'SHA-256', ['sign']);
+      await getHmacKey('memo-me-2', 'SHA-256');
       digest.mock.calls.length.should.equal(2);
       // Byte secrets memo by object identity: the same array never
       // re-digests, whatever the hash or usage row.
       const bytes = new Uint8Array([9, 9, 9]);
-      await getHmacKey(bytes, 'SHA-256', ['sign']);
-      await getHmacKey(bytes, 'SHA-512', ['sign']);
+      await getHmacKey(bytes, 'SHA-256');
+      await getHmacKey(bytes, 'SHA-512');
       digest.mock.calls.length.should.equal(3);
       // The string memo is FIFO-bounded: 64 newer secrets push 'memo-me'
       // out, so its next use digests again.
       for (let i = 0; i < 64; i += 1) {
-        await getHmacKey(`memo-overflow-${i}`, 'SHA-256', ['sign']);
+        await getHmacKey(`memo-overflow-${i}`, 'SHA-256');
       }
-      await getHmacKey('memo-me', 'SHA-256', ['sign']);
+      await getHmacKey('memo-me', 'SHA-256');
       digest.mock.calls.length.should.equal(3 + 64 + 1);
     } finally {
       digest.mockRestore();
@@ -237,8 +239,8 @@ describe('crypto-util', function () {
         backing.set(key, value);
       },
     };
-    await getHmacKey('set-once', 'SHA-256', ['sign'], store);
-    await getHmacKey('set-once', 'SHA-256', ['sign'], store);
+    await getHmacKey('set-once', 'SHA-256', store);
+    await getHmacKey('set-once', 'SHA-256', store);
     // The second call is a get hit through the injected store — the
     // digest memo must not change the passthrough contract.
     sets.should.equal(1);
@@ -271,7 +273,7 @@ describe('crypto-util', function () {
     (await hmacVerify(message, '!!not-base64url!!', 'shared-secret')).should.be.false;
     (await hmacVerify(message, 'Zg==', 'shared-secret')).should.be.false; // '=' padding
     // Default digest is SHA-256 — byte-identical to a direct subtle sign.
-    const key = await getHmacKey('shared-secret', 'SHA-256', ['sign']);
+    const key = await getHmacKey('shared-secret', 'SHA-256');
     Array.from(b64urlDecode(sig)!).should.deep.equal(
       Array.from(new Uint8Array(await crypto.subtle.sign('HMAC', key, message)))
     );
@@ -284,14 +286,14 @@ describe('crypto-util', function () {
     const sig512 = await hmacSign(message, 'scoped-secret', { hash: 'SHA-512', cache: store });
     // The cache row carries the hash and the secret's digest, never the secret.
     seen.length.should.equal(1);
-    seen[0]!.should.match(/^SHA-512:sign:[0-9a-f]{64}$/);
+    seen[0]!.should.match(/^SHA-512:[0-9a-f]{64}$/);
     // The same material+hash verifies through the default cache — the
     // injected store is a scope, not a different key derivation.
     (await hmacVerify(message, sig512, 'scoped-secret', { hash: 'SHA-512' })).should.be.true;
     // A different digest is a different signature.
     const sig256 = await hmacSign(message, 'scoped-secret', { cache: store });
     sig256.should.not.equal(sig512);
-    seen[1]!.should.match(/^SHA-256:sign:/);
+    seen[1]!.should.match(/^SHA-256:/);
     (await hmacVerify(message, sig256, 'scoped-secret', { hash: 'SHA-512' })).should.be.false;
   });
 
@@ -299,7 +301,7 @@ describe('crypto-util', function () {
     const message = new TextEncoder().encode('passthrough');
     // jwt hands hmacSign/hmacVerify an already-resolved key — no import,
     // no cache hop, no usage negotiation.
-    const key = await getHmacKey('passthrough-secret', 'SHA-384', ['sign', 'verify']);
+    const key = await getHmacKey('passthrough-secret', 'SHA-384');
     const sig = await hmacSign(message, key);
     (await hmacVerify(message, sig, key)).should.be.true;
     // Same material through the import path derives the same signature.

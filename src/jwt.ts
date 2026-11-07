@@ -245,9 +245,9 @@ async function assertEd25519(): Promise<void> {
 }
 
 /** Resolves key material for one operation, rejecting family mismatches.
- * `usages` is `['sign']` when signing and `['verify']` when verifying —
- * HMAC verification re-signs and compares constant-time, so the key
- * needs the sign usage too (verify comes along for free). */
+ * HMAC keys import with both usages (verification re-signs and compares
+ * constant-time), so signing and verifying the same secret share one
+ * cached import. */
 async function resolveKey(
   key: JwtKey,
   alg: JwtAlgorithm,
@@ -262,12 +262,9 @@ async function resolveKey(
     if (!isSecretKey(key)) {
       throw jwtError(`HMAC algorithm ${alg} requires a secret string or Uint8Array`);
     }
-    const hmacUsages: readonly KeyUsage[] = usages.includes('verify')
-      ? ['sign', 'verify']
-      : usages;
     // The store passes through as-is — JwtKeyStore *is* the shared HMAC
     // cache contract (HmacKeyCache), same get/set shape.
-    return getHmacKey(key, info.hash, hmacUsages, store);
+    return getHmacKey(key, info.hash, store);
   }
   if (key instanceof CryptoKey) {
     if (!keyMatches(key, info)) {
@@ -485,7 +482,10 @@ export async function verifyJwt<T = Record<string, unknown>>(
   if (options.requireExpiry === true && typeof payload.exp !== 'number') {
     throw jwtError('token missing exp');
   }
-  if (typeof payload.exp === 'number' && payload.exp < now - tolerance) {
+  // RFC 7519 §4.1.4: the current time MUST be *before* exp — exp === now
+  // is already expired (the same <= polarity csrf's expiry uses; the
+  // tolerance only widens acceptance for clock skew).
+  if (typeof payload.exp === 'number' && payload.exp <= now - tolerance) {
     throw jwtError('token expired');
   }
   if (typeof payload.nbf === 'number' && payload.nbf > now + tolerance) {

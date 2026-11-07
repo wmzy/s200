@@ -689,7 +689,7 @@
         "node:*"
       ],
       "gzip": true,
-      "limit": "6.98 KB"
+      "limit": "7.04 KB"
     },
     {
       "name": "compress battery (min+gz)",
@@ -734,7 +734,7 @@
       "name": "proxy battery (min+gz)",
       "path": "dist/proxy.mjs",
       "gzip": true,
-      "limit": "1.55 KB"
+      "limit": "1.62 KB"
     },
     {
       "name": "load-shed battery (min+gz)",
@@ -861,7 +861,7 @@
         "node:*"
       ],
       "gzip": true,
-      "limit": "10.46 KB"
+      "limit": "10.53 KB"
     },
     {
       "name": "unit-metrics battery (min+gz)",

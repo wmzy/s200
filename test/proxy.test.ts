@@ -41,6 +41,7 @@ type Echo = {
   proxyAuthorization: string | null;
   xNamed: string | null;
   acceptEncoding: string | null;
+  setCookies: string[] | null;
   bodyLength: number;
   chunks: number;
 };
@@ -126,6 +127,7 @@ describe('proxy battery (real upstream)', () => {
           proxyAuthorization: single(req.headers['proxy-authorization']),
           xNamed: single(req.headers['x-named']),
           acceptEncoding: single(req.headers['accept-encoding']),
+          setCookies: (req.headers['set-cookie'] as string[] | undefined) ?? null,
           bodyLength: record.bodyLength,
           chunks: record.chunks,
         };
@@ -146,6 +148,17 @@ describe('proxy battery (real upstream)', () => {
     get(app, '/direct-host', (ctx) => proxyRequest(ctx, `${UP}/echo`, { preserveHost: true }));
     get(app, '/direct-addr', (ctx) =>
       proxyRequest(ctx, `${UP}/echo`, { clientAddress: '198.51.100.7' })
+    );
+    // A pair-list HeadersInit carrying two set-cookie entries — the
+    // shape the header merge must preserve as distinct cookies.
+    get(app, '/direct-cookies', (ctx) =>
+      proxyRequest(ctx, `${UP}/echo`, {
+        headers: [
+          ['x-named', 'kept'],
+          ['set-cookie', 'a=1'],
+          ['set-cookie', 'b=2'],
+        ],
+      })
     );
   });
 
@@ -231,6 +244,20 @@ describe('proxy battery (real upstream)', () => {
     // Named by connection → stripped with it.
     (echo.xNamed === null).should.be.true;
     echo.connection?.should.not.include('x-named');
+  });
+
+  it('merges init.headers without dropping repeated set-cookie values', async () => {
+    const res = await request(app, '/direct-cookies');
+    const echo = (await res.json()) as Echo;
+    echo.xNamed?.should.equal('kept');
+    // Both cookie values must reach the upstream merge — iteration used
+    // to fold-and-set, silently dropping every value but the last (the
+    // respond-helpers header-drop class). Whether they arrive as one
+    // comma-joined line or two headers is the fetch implementation's
+    // wire behavior, not ours.
+    const joined = (echo.setCookies ?? []).join('\n');
+    joined.should.contain('a=1');
+    joined.should.contain('b=2');
   });
 
   it('appends x-forwarded-proto/host and appends to existing chains', async () => {

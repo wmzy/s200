@@ -289,9 +289,11 @@ describe('cloudflare WsSocket adapter (unit)', () => {
     fake.emit('message', { data: 'hi' });
     const buffer = new ArrayBuffer(2);
     fake.emit('message', { data: buffer });
-    fake.emit('close', { code: 1000, reason: 'done' });
+    // Spec order: error precedes close (the bridge clears its dispatch
+    // arrays once close lands — the node bridge's contract).
     fake.emit('error', new Error('boom'));
     fake.emit('error', 'not an error');
+    fake.emit('close', { code: 1000, reason: 'done' });
     fake.emit('pong', {});
     received.should.deep.equal(['hi', buffer]);
     closed.should.deep.equal([[1000, 'done']]);

@@ -160,7 +160,7 @@ export function createCsrf(options: CsrfOptions): Csrf {
   // shared digest-keyed cache underneath keeps distinct secrets on
   // distinct imports — importing a CryptoKey per request is a real
   // per-request cost; HMAC is stateless, so one key serves all.
-  const keyPromise = getHmacKey(secret, 'SHA-256', ['sign']);
+  const keyPromise = getHmacKey(secret, 'SHA-256');
   // `undefined` means unbound (no `bind` option) and keeps the signed
   // message byte-identical to an unbound instance.
   const bindOf = options.bind;

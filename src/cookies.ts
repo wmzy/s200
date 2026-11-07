@@ -55,6 +55,10 @@ export function getCookie(ctx: Ctx, name: string): string | undefined {
     try {
       return decodeURIComponent(pair.slice(eq + 1).trim());
     } catch {
+      // Deliberate polarity difference from router params (decodePart
+      // keeps the raw text): a cookie value that cannot percent-decode
+      // is malformed by construction, and surfacing its raw bytes would
+      // hand handlers `__proto__`-adjacent garbage — it reads as absent.
       return undefined;
     }
   }

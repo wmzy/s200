@@ -92,9 +92,10 @@ export function createUnitMetrics(options: UnitMetricsOptions = {}): {
   // In-flight gauge (+1 on entry, −1 in the `finally`) and completion
   // count — the same in-chain accounting `s200/otel`'s `metrics()`
   // records as `http.server.active_requests` / `http.server.requests`
-  // (see the twin note there); both lean on the in-chain error boundary:
-  // a settled `next()` implies a materialized response, and the
-  // `finally` balances the gauge even when a sibling throws past it.
+  // (this is the authoritative note; otel's docblock points here); both
+  // lean on the in-chain error boundary: a settled `next()` implies a
+  // materialized response, and the `finally` balances the gauge even
+  // when a sibling throws past it.
   const middleware: Middleware = async (_ctx, next) => {
     inFlight += 1;
     if (inFlight > maxInFlight) {

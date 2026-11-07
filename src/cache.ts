@@ -126,8 +126,11 @@ export function cache(options: CacheOptions = {}): Middleware {
       return next();
     }
     const key = options.key?.(ctx) ?? `${method} ${ctx.url.pathname}${ctx.url.search}`;
-    const nowMs = now();
     const entry = await store.get(key);
+    // Sampled after the (possibly async, network) store read — a clock
+    // taken before the round-trip judges freshness against a moment the
+    // entry was not yet known to exist.
+    const nowMs = now();
     if (entry !== undefined) {
       if (entry.exp > nowMs) {
         // Refresh recency (LRU-ish) — the default store's concern only.

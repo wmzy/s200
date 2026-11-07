@@ -242,7 +242,7 @@ use(app, rateLimit({ windowMs: 60_000, limit: 100 }));
 | --- | --- | --- |
 | `windowMs` | `60_000` | 窗口长度（毫秒） |
 | `limit` | `60` | 每窗口每密钥请求数 |
-| `key` | 首个非空 `x-forwarded-for` 跳 | 身份选择器 `(ctx) => string` —— 传你自己的（以及测试用的 `now` 时钟） |
+| `key` | 链上先注册了 `s200/trust-proxy` 时取其可信 `state.proxy.clientIp`，否则首个非空 `x-forwarded-for` 跳 | 身份选择器 `(ctx) => string` —— 传你自己的（以及测试用的 `now` 时钟） |
 | `skip` | — | `(ctx) => boolean` —— `true` 完全豁免该请求：不算密钥、不碰 store、不计数、永不拦截，`next()` 立即执行（健康检查、内部网段） |
 | `now` | `Date.now` | 时钟覆盖 |
 | `store` | 每密钥进程内双端队列 | 跨实例共享计数：一个 `RateLimitStore` —— `hit(key, now, limit, windowMs) => RateLimitHit \| Promise<RateLimitHit>` —— 必须按键原子（Redis INCR + PEXPIRE 形状） |
@@ -253,7 +253,7 @@ use(app, rateLimit({ windowMs: 60_000, limit: 100 }));
 
 ## 信任代理（`s200/trust-proxy`）
 
-从 `X-Forwarded-Proto`/`X-Forwarded-Host` 修正 `ctx.url` 的协议/主机，并在 `ctx.state.proxy` 记录客户端地址，`X-Forwarded-For` 按跳计数（从右向左选取，跳过非可信跳）。把它注册在 `s200/csrf`、`s200/secure-headers` 以及一切构造绝对 URL 的功能**之前**：
+从 `X-Forwarded-Proto`/`X-Forwarded-Host` 修正 `ctx.url` 的协议/主机，并在 `ctx.state.proxy` 记录客户端地址，`X-Forwarded-For` 按跳计数（从右向左选取，跳过非可信跳）。把它注册在 `s200/csrf`、`s200/rate-limit`、`s200/secure-headers` 以及一切构造绝对 URL 的功能**之前**：
 
 ```ts
 use(app, trustProxy({ hops: 1 }));   // 位于一个可信反向代理之后

@@ -34,12 +34,23 @@ describe('jwt', () => {
     payload.exp?.should.be.a('number');
   });
 
+  it('treats exp === now as already expired (RFC 7519: time MUST be before exp)', async () => {
+    const fixed = 1_700_000_000; // seconds
+    // Signed two seconds before exp lands exactly on the verify clock.
+    const token = await signJwt({ a: 1 }, SECRET, { now: () => (fixed - 2) * 1000, expiresIn: 2 });
+    // exp === now — rejected.
+    const err = (await rejectionOf(verifyJwt(token, SECRET, { now: () => fixed * 1000 }))) as Error;
+    err.message.should.match(/expired/);
+    // One second earlier the token is still valid (and past its iat).
+    (await verifyJwt<{ a: number }>(token, SECRET, { now: () => (fixed - 1) * 1000 })).a.should
+      .equal(1);
+  });
+
   it('rejects tampering, wrong secret, expiry and unknown algorithms', async () => {
     const expired = await signJwt({ a: 1 }, SECRET, { expiresIn: -1 });
     const expiredErr = (await rejectionOf(verifyJwt(expired, SECRET))) as Error;
     expiredErr.message.should.match(/expired/);
     isJwtError(expiredErr).should.be.true;
-
     const [header, payload, sig] = expired.split('.');
     const tampered = `${header}.${payload}.${'0'.repeat(sig?.length ?? 0)}`;
     ((await rejectionOf(verifyJwt(tampered, SECRET))) as Error).message.should.match(
@@ -114,8 +125,9 @@ describe('jwt', () => {
     // One import per secret through the injected store — the second sign
     // is a get hit, and the store sees digest keys, never the secret.
     seen.length.should.equal(1);
-    // HMAC secrets key the store by hash name + usage, never the alg alias.
-    seen[0]!.should.match(/^SHA-256:sign:[0-9a-f]{64}$/);
+    // HMAC secrets key the store by hash + digest, never the alg alias
+    // or a usage split.
+    seen[0]!.should.match(/^SHA-256:[0-9a-f]{64}$/);
     seen[0]!.should.not.match(/super-secret/);
     (await verifyJwt<{ k: number }>(token, SECRET)).k.should.equal(1);
   });
@@ -574,9 +586,10 @@ describe('jwt', () => {
     (await verifyJwt(token, secret, { keyStore: store })).sub?.should.equal('digest');
     keys.length.should.equal(2); // one get, one set
     keys.every((key) => !key.includes(secret)).should.equal(true);
-    keys[0]!.should.match(/^SHA-256:sign\+verify:[0-9a-f]{64}$/);
+    keys[0]!.should.match(/^SHA-256:[0-9a-f]{64}$/);
     keys[0]!.should.equal(keys[1]);
-    // The digest is stable, so the same secret + usages is a cache hit.
+    // The digest is stable, so the same secret is a cache hit — sign
+    // and verify share one entry.
     await verifyJwt(token, secret, { keyStore: store });
     backing.size.should.equal(1);
   });

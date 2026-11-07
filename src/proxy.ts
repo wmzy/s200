@@ -188,7 +188,21 @@ export async function proxyRequest(
   if (init.headers !== undefined) {
     const extra = new Headers(init.headers);
     for (const [name, value] of extra) {
-      headers.set(name, value);
+      // Iteration folds repeated `set-cookie` into one comma-joined
+      // entry — restored from getSetCookie below, so a pair-list or
+      // Headers instance forwards as many distinct cookies as it
+      // carries (same HeadersInit shape-preservation the respond
+      // helpers guarantee).
+      if (name !== 'set-cookie') {
+        headers.set(name, value);
+      }
+    }
+    const cookies = extra.getSetCookie();
+    if (cookies.length > 0) {
+      headers.delete('set-cookie');
+      for (const cookie of cookies) {
+        headers.append('set-cookie', cookie);
+      }
     }
   }
   appendForwarded(headers, 'x-forwarded-proto', ctx.url.protocol.replace(/:$/, ''));

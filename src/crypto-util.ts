@@ -239,8 +239,11 @@ function secretDigest(secret: string | Uint8Array): Promise<string> {
   return digest;
 }
 
-/** One imported HMAC key per (secret digest, hash, usage) — importing per
- * signature would cost a key-derivation pass on every request. Byte
+/** One imported HMAC key per (secret digest, hash) — importing per
+ * signature would cost a key-derivation pass on every request. Every
+ * import requests both usages up front: HMAC verification re-signs and
+ * compares, so one entry serves signers and verifiers alike (a
+ * usage-split cache key would import the same secret twice). Byte
  * secrets import as their exact raw bytes (string secrets as their
  * UTF-8 bytes) and the cache key digests that same raw material, so a
  * string secret and a byte secret never collide on one import. Cache
@@ -250,19 +253,18 @@ function secretDigest(secret: string | Uint8Array): Promise<string> {
 export async function getHmacKey(
   secret: string | Uint8Array,
   hash: string,
-  usages: readonly KeyUsage[],
   store: HmacKeyCache = defaultHmacCache
 ): Promise<CryptoKey> {
   const bytes =
     typeof secret === 'string' ? encoder.encode(secret) : secret;
-  const cacheKey = `${hash}:${usages.join('+')}:${await secretDigest(secret)}`;
+  const cacheKey = `${hash}:${await secretDigest(secret)}`;
   return cachedImport(store, cacheKey, () =>
     crypto.subtle.importKey(
       'raw',
       bytes as Uint8Array<ArrayBuffer>,
       { name: 'HMAC', hash },
       false,
-      usages
+      ['sign', 'verify']
     )
   );
 }
@@ -294,7 +296,7 @@ async function hmacKeyFor(
   if (secret instanceof CryptoKey) {
     return secret;
   }
-  return getHmacKey(secret, options.hash ?? 'SHA-256', ['sign'], options.cache);
+  return getHmacKey(secret, options.hash ?? 'SHA-256', options.cache);
 }
 
 /** HMAC over `message` as raw digest bytes — the shared core of

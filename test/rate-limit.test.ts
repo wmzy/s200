@@ -2,6 +2,7 @@ import { describe, it } from 'vitest';
 
 import { createApp, get, handle, use } from '../src/app';
 import { rateLimit } from '../src/rate-limit';
+import { trustProxy } from '../src/trust-proxy';
 import { isHttpError } from '../src/errors';
 import { json, setHeader } from '../src/respond';
 
@@ -77,6 +78,26 @@ describe('rateLimit', function () {
     (await handle(custom, a({ authorization: 'u1' }))).status.should.equal(200);
     (await handle(custom, a({ authorization: 'u2' }))).status.should.equal(200);
     (await handle(custom, a({ authorization: 'u1' }))).status.should.equal(429);
+  });
+
+  it('prefers trust-proxy clientIp over the spoofable leftmost xff entry', async function () {
+    const time = clock();
+    const app = createApp();
+    use(app, trustProxy({ hops: 1 }));
+    use(app, rateLimit({ windowMs: 1000, limit: 1, now: time.now }));
+    get(app, '/', () => new Response('ok'));
+    const a = (xff: string) => new Request('http://localhost/', { headers: { 'x-forwarded-for': xff } });
+    // One trusted proxy appends the real client IP; the client-injected
+    // prefix mints distinct leftmost entries. Keying on the trusted pick
+    // (9.9.9.9) keeps one bucket, so the second request trips the limit.
+    (await handle(app, a('spoof-1, 9.9.9.9'))).status.should.equal(200);
+    (await handle(app, a('spoof-2, 9.9.9.9'))).status.should.equal(429);
+    // Without trust-proxy state the leftmost entry is all there is.
+    const bare = createApp();
+    use(bare, rateLimit({ windowMs: 1000, limit: 1, now: time.now }));
+    get(bare, '/', () => new Response('ok'));
+    (await handle(bare, a('spoof-1, 9.9.9.9'))).status.should.equal(200);
+    (await handle(bare, a('spoof-2, 9.9.9.9'))).status.should.equal(200);
   });
 
   it('rejects non-positive window and limit at creation', function () {

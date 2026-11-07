@@ -242,7 +242,7 @@ use(app, rateLimit({ windowMs: 60_000, limit: 100 }));
 | --- | --- | --- |
 | `windowMs` | `60_000` | Window length in ms |
 | `limit` | `60` | Requests per window per key |
-| `key` | first non-empty `x-forwarded-for` hop | Identity selector `(ctx) => string` — pass your own (and a `now` clock for tests) |
+| `key` | trusted `state.proxy.clientIp` when `s200/trust-proxy` ran earlier in the chain, else the first non-empty `x-forwarded-for` hop | Identity selector `(ctx) => string` — pass your own (and a `now` clock for tests) |
 | `skip` | — | `(ctx) => boolean` — `true` exempts the request entirely: no key computed, no store hit, nothing counted, never blocked — `next()` runs immediately (health checks, internal CIDRs) |
 | `now` | `Date.now` | Clock override |
 | `store` | in-process deque per key | Shared counters across instances: a `RateLimitStore` — `hit(key, now, limit, windowMs) => RateLimitHit \| Promise<RateLimitHit>` — must be atomic per key (the Redis INCR + PEXPIRE shape) |
@@ -253,7 +253,7 @@ The 429 carries the IETF rate-limit headers (`RateLimit-Limit`, `RateLimit-Remai
 
 ## Trust proxy (`s200/trust-proxy`)
 
-Corrects `ctx.url`'s protocol/host from `X-Forwarded-Proto`/`X-Forwarded-Host` and records the client address in `ctx.state.proxy`, with hop counting for `X-Forwarded-For` (values picked right-to-left, skipping untrusted hops). Register it **before** `s200/csrf`, `s200/secure-headers`, and anything that builds absolute URLs:
+Corrects `ctx.url`'s protocol/host from `X-Forwarded-Proto`/`X-Forwarded-Host` and records the client address in `ctx.state.proxy`, with hop counting for `X-Forwarded-For` (values picked right-to-left, skipping untrusted hops). Register it **before** `s200/csrf`, `s200/rate-limit`, `s200/secure-headers`, and anything that builds absolute URLs:
 
 ```ts
 use(app, trustProxy({ hops: 1 }));   // behind one trusted reverse proxy

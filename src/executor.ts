@@ -46,6 +46,7 @@ import { Worker } from 'node:worker_threads';
 
 import { SELF_PATH, SELF_URL, WORKER_BOOTSTRAP } from './executor-child';
 import { messageOf } from './errors';
+import { drainWithBudget } from './drain';
 
 // Child-realm machinery re-exports: `s200/executor` keeps the whole
 // battery's public surface at one specifier (and the published bundle
@@ -448,11 +449,13 @@ const spawnProcessUnit = (unit: Unit, onSettled?: () => void): void => {
 };
 
 /**
- * The one stop path for both unit kinds: watch for the exit event, issue
- * the polite stop ask (drain message / SIGTERM), and escalate after
+ * The one stop path for both unit kinds, over the shared drain skeleton
+ * ({@link drainWithBudget} — the same settled/deadline/kill scaffolding
+ * the server drains run): watch for the exit event, issue the polite
+ * stop ask (drain message / SIGTERM), and escalate after
  * {@link STOP_GRACE_MS} (terminate / SIGKILL). Resolves on the exit
  * event, or when an awaitable escalation lands — whichever comes first;
- * resolve is idempotent, so the stray second path is a no-op.
+ * settle is one-shot, so the stray second path is a no-op.
  */
 const stopWithGrace = (
   listenExit: (onExit: () => void) => void,
@@ -460,14 +463,17 @@ const stopWithGrace = (
   escalate: () => Promise<void> | undefined
 ): Promise<void> =>
   new Promise<void>((resolve) => {
-    const grace = setTimeout(() => {
-      void escalate()?.then(() => resolve());
-    }, STOP_GRACE_MS);
-    listenExit(() => {
-      clearTimeout(grace);
-      resolve();
+    drainWithBudget({
+      budgetMs: STOP_GRACE_MS,
+      gracefulStop: (finish) => {
+        listenExit(() => finish());
+        polite();
+      },
+      onHardKill: (finish) => {
+        void escalate()?.then(() => finish());
+      },
+      settle: () => resolve(),
     });
-    polite();
   });
 
 const stopThreadUnit = async (unit: Unit): Promise<void> => {

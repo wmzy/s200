@@ -171,6 +171,13 @@ export function createBunWebSocketBridge(app: App): BunWebSocketBridge {
       sessions.delete(ws);
       if (session === undefined) return;
       for (const cb of session.onClose) cb(code, reason);
+      // The node bridge's dispatchClose contract: the connection is
+      // gone, so the dispatch arrays (and the handler closures they
+      // hold) are dropped now instead of waiting on GC of the ws
+      // object's listener registrations.
+      session.onClose.length = 0;
+      session.onMessage.length = 0;
+      session.onError.length = 0;
     },
     pong(ws) {
       const session = sessions.get(ws);

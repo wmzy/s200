@@ -3,11 +3,12 @@
  * grows: `s200/node`'s graceful close, `s200/lifecycle`'s shutdown drain,
  * and the shard executor's child-realm drain all run the same skeleton —
  * stop accepting, reap idle keep-alive sockets continuously, hard-kill on
- * the deadline — and `s200/lifecycle`'s bun path runs the settled/deadline/
- * kill scaffolding too, with its `stop(false)`/`stop()` verbs injected
- * through {@link DrainOptions.gracefulStop} and {@link
- * DrainOptions.onHardKill}. NOT a public entry — the barrel does not
- * re-export this module; import it relatively from within src.
+ * the deadline — and `s200/lifecycle`'s bun path and the shard
+ * supervisor's unit stop (worker terminate / child SIGKILL after the
+ * grace budget) run the settled/deadline/kill scaffolding through
+ * {@link drainWithBudget} with their verbs injected. NOT a public entry —
+ * the barrel does not re-export this module; import it relatively from
+ * within src.
  *
  * @internal
  * @module
@@ -67,6 +68,61 @@ export type DrainOptions = {
 const reapCadenceMs = (budgetMs: number): number =>
   Math.max(1, Math.min(250, Math.floor(budgetMs / 20)));
 
+/** The budgeted-stop scaffolding every drain/stop call site shares: a
+ * one-shot settle guard, the escalation deadline, the kill switch handed
+ * to `onKill` observers, and the graceful verb wrapped so a throw
+ * settles the drain instead of escaping it. `drainHttpServer` layers the
+ * server verbs (close callback, idle reaping, connection kill) on top;
+ * the shard supervisor's unit stop layers the worker/child exit listener
+ * and terminate/SIGKILL escalation on top.
+ *
+ * @internal
+ */
+export function drainWithBudget(options: {
+  /** Total budget before the hard kill. */
+  readonly budgetMs: number;
+  /** The graceful verb — the skeleton's settle/finish it receives is
+   * deadline-guarded and kill-switch-aware. */
+  readonly gracefulStop: (finish: (error?: Error | null) => void) => void;
+  /** Extra destruction on the hard kill; settles the drain when the
+   * escalation itself is awaitable. */
+  readonly onHardKill?: (finish: (error?: Error | null) => void) => void;
+  /** Observes the live hard-kill (armed at once) and its release (when
+   * the drain settles). */
+  readonly onKill?: (kill: (() => void) | undefined) => void;
+  /** Settles the drain. */
+  readonly settle: (error?: Error | null) => void;
+  /** Runs inside the one-shot finish, before the settle — call-site
+   * cleanup like stopping an interval the drain had armed. */
+  readonly afterSettle?: () => void;
+}): { readonly settled: () => boolean } {
+  const { budgetMs, gracefulStop, onHardKill, onKill, settle, afterSettle } = options;
+  let done = false;
+  const finish = (error?: Error | null): void => {
+    if (done) {
+      return;
+    }
+    done = true;
+    afterSettle?.();
+    clearTimeout(deadline);
+    onKill?.(undefined);
+    settle(error);
+  };
+  const hardKill = (): void => {
+    onHardKill?.(finish);
+  };
+  const deadline = setTimeout(hardKill, budgetMs);
+  onKill?.(hardKill);
+  try {
+    gracefulStop(finish);
+  } catch (error) {
+    // A stop verb refusing to run — or throwing — means the target is
+    // already gone; settle rather than let it escape the drain.
+    finish(error as Error);
+  }
+  return { settled: () => done };
+}
+
 /**
  * The drain skeleton itself: stop accepting new connections, destroy idle
  * keep-alive sockets now and whenever they go idle mid-drain (a one-shot
@@ -76,51 +132,38 @@ const reapCadenceMs = (budgetMs: number): number =>
  * ended, so the last in-flight response landing settles the drain early.
  * A `gracefulStop` injection swaps the stop-accepting verb (and skips the
  * idle reaper); the settled/deadline/kill scaffolding is every call
- * site's either way.
+ * site's either way — it lives in {@link drainWithBudget}.
  *
  * @internal
  */
 export function drainHttpServer(server: DrainedServer, options: DrainOptions): void {
   const { budgetMs, gracefulStop, onHardKill, afterClose, onKill, settle } = options;
-  let settled = false;
   let reaper: ReturnType<typeof setInterval> | undefined;
-  const hardKill = (): void => {
-    server.closeAllConnections?.();
-    onHardKill?.(finish);
-  };
-  const finish = (error?: Error | null): void => {
-    if (settled) {
-      return;
-    }
-    settled = true;
-    if (reaper !== undefined) {
-      clearInterval(reaper);
-    }
-    clearTimeout(deadline);
-    onKill?.(undefined);
-    settle(error);
-  };
-  const deadline = setTimeout(hardKill, budgetMs);
-  onKill?.(hardKill);
-  try {
-    if (gracefulStop !== undefined) {
-      // The call site's own graceful verb (bun's stop(false)) — the
-      // settle it receives is the skeleton's, deadline and kill switch
-      // included.
-      gracefulStop(finish);
-    } else {
-      // Stop accepting new connections. The callback fires once every
-      // connection has ended — in-flight responses finish and their
-      // sockets are reaped below.
-      server.close?.((error) => finish(error));
-      afterClose?.();
-    }
-  } catch (error) {
-    // A server refusing a second close() — or stop() — is already
-    // drained.
-    finish(error as Error);
-  }
-  if (!settled && gracefulStop === undefined) {
+  const state = drainWithBudget({
+    budgetMs,
+    gracefulStop:
+      gracefulStop !== undefined
+        ? gracefulStop
+        : // Stop accepting new connections. The callback fires once every
+          // connection has ended — in-flight responses finish and their
+          // sockets are reaped below.
+          (finish) => {
+            server.close?.((error) => finish(error));
+            afterClose?.();
+          },
+    onHardKill: (finish) => {
+      server.closeAllConnections?.();
+      onHardKill?.(finish);
+    },
+    onKill,
+    settle,
+    afterSettle: () => {
+      if (reaper !== undefined) {
+        clearInterval(reaper);
+      }
+    },
+  });
+  if (!state.settled() && gracefulStop === undefined) {
     // Keep-alive sockets that go idle mid-drain (their response just
     // finished) would otherwise hold close()'s callback open until the
     // deadline — reap continuously, not once.

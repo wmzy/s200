@@ -92,9 +92,12 @@ function routeMethodName(method: string, pattern: string): string {
   return /^[A-Za-z_$]/.test(name) ? name : `_${name}`;
 }
 
-/** Emits a single-quoted TypeScript string literal. */
+/** Emits a single-quoted TypeScript string literal. JSON.stringify's
+ * escape set covers every control character a route pattern or base URL
+ * could carry (propertyKey's contract); the outer quotes swap to the
+ * single-quote style, which JSON leaves for the final replace. */
 function tsString(value: string): string {
-  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+  return `'${JSON.stringify(value).slice(1, -1).replace(/'/g, "\\'")}'`;
 }
 
 /** A property name as emitted TS: bare when it is an identifier,
