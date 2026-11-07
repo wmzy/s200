@@ -75,7 +75,7 @@ HS256/384/512、RS256/384/512、PS256/384/512、ES256/384/512 与 EdDSA（Ed2551
 | --- | --- |
 | `signJwt(payload, key, options?)` | 紧凑 JWT `header.payload.signature`；options 中的声明覆盖同名 payload 键 |
 | `verifyJwt<T>(token, key, options?)` | 校验结构、算法、签名、`exp`/`nbf`、要求的 `aud`/`iss` → `T & RegisteredClaims`；任何失败抛 `JwtError` |
-| `jwtAuth(options)` | 闸门中间件：提取令牌（头 `Authorization: Bearer …` 或 cookie）、校验、把载荷存入 `ctx.state.jwt`；缺失/无效 → `401` |
+| `jwtAuth(options)` | 闸门中间件：提取令牌（头 `Authorization: Bearer …` 或 cookie）、校验、把载荷存入 `ctx.state.jwt`；缺失/无效 → `401` 并携带 `WWW-Authenticate` 质询（`Bearer realm="…"`，坏令牌再加 `error="invalid_token"` —— RFC 6750 §3.1），与 `basicAuth`/`bearerAuth` 共用同一个 401 形状 |
 | `createJwksResolver(url, options?)` | 基于 JWKS 端点构建 `KeyResolver` —— 拉取、缓存（`ttlMs`，默认 5 分钟）、按 `kid` 选取；未过期缓存上 `kid` 未命中会在一个冷却窗口（`min(ttlMs, 30s)`）内至多强制重拉一次再判失败（轮换竞态；仍未命中该 `kid` 的重拉不会动缓存文档及其刷新期限）；按 URL 模块级缓存，LRU 上限 50 个端点 |
 | `isJwtError(error)` | `JwtError` 谓词 |
 
@@ -92,7 +92,7 @@ HS256/384/512、RS256/384/512、PS256/384/512、ES256/384/512 与 EdDSA（Ed2551
 | `JwksOptions` | `{ ttlMs?, fetchFn?, store?, now? }` —— `now` 覆盖时钟（毫秒 epoch，默认 `Date.now`），驱动文档过期与强制重取的冷却窗 |
 | `JwksStore` | `{ get(url), set(url, entry) }` —— JWKS 文档缓存；默认进程内 LRU，上限 50 个 URL |
 | `JwksEntry` | `{ exp, keys }` —— 一份缓存文档；`exp` 为 ms 纪元的刷新截止时间 |
-| `JwtAuthOptions` | `{ secret?, key?, keyResolver?, jwks?, keyStore?, algorithms?, audience?, issuer?, clockTolerance?, requireExpiry?, header?, prefix?, cookie?, now?, verify? }` —— `jwtAuth` 闸门的选项（见下表） |
+| `JwtAuthOptions` | `{ secret?, key?, keyResolver?, jwks?, keyStore?, algorithms?, audience?, issuer?, clockTolerance?, requireExpiry?, header?, prefix?, cookie?, realm?, now?, verify? }` —— `jwtAuth` 闸门的选项（见下表） |
 
 `JwtAuthOptions`（`jwtAuth` 闸门）：
 
@@ -110,6 +110,7 @@ HS256/384/512、RS256/384/512、PS256/384/512、ES256/384/512 与 EdDSA（Ed2551
 | `header` | `'authorization'` | 承载令牌的头 |
 | `prefix` | `'Bearer '` | 头值中命名令牌的方案前缀 —— 大小写不敏感匹配、任意空白串作分隔（与 `bearerAuth` 同一提取逻辑）；空前缀表示整个头值即令牌 |
 | `cookie` | — | 头缺失时回退的 cookie 名 |
+| `realm` | `'s200'` | 401 质询中宣告的 realm —— 与 `basicAuth`/`bearerAuth` 同一个旋钮 |
 | `now` | `Date.now` | 时钟覆盖（测试、确定性重放）—— 转发给 `verifyJwt` 与 JWKS resolver；`jwks` 对象上的 `now` 优先 |
 | `verify` | — | 自定义校验（另一个库、奇异令牌）—— 返回值存入 `ctx.state.jwt` |
 | `keyStore` | — | 转发给 `verifyJwt` 的密钥导入 store；绕过默认的进程内缓存（摘要键、进程内 `CryptoKey` 值） |

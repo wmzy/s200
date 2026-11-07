@@ -5,6 +5,27 @@ import { cache, cacheControl } from '../src/cache';
 import { json, send } from '../src/respond';
 
 describe('cache', () => {
+  it('anchors the stored deadline at store time — a slow handler does not eat the ttl', async () => {
+    let ms = 0;
+    let runs = 0;
+    const app = createApp();
+    use(app, cache({ ttl: 60, now: () => ms }));
+    get(app, '/data', () => {
+      // The handler "takes" 50s of wall clock after the store read.
+      ms += 50_000;
+      runs += 1;
+      return new Response('ok');
+    });
+
+    await handle(app, new Request('http://localhost/data'));
+    // 50 more seconds pass before the next request: 100s after the
+    // pre-handler read, but only 50s after the store anchored the
+    // deadline (50s mark + 60s ttl) — the entry must still be fresh.
+    ms += 50_000;
+    await handle(app, new Request('http://localhost/data'));
+    runs.should.equal(1);
+  });
+
   it('serves the second request from the store without running the handler', async () => {
     let runs = 0;
     const app = createApp();

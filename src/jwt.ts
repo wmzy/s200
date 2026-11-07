@@ -23,9 +23,8 @@
 
 import type { Ctx, Middleware, State } from './types';
 
-import { extractBearer } from './auth';
+import { extractBearer, unauthorized } from './auth';
 import { getCookie } from './cookies';
-import { httpError } from './errors';
 import {
   b64urlDecode as decodeB64url,
   b64urlEncode,
@@ -688,6 +687,8 @@ export type JwtAuthOptions = {
   readonly prefix?: string;
   /** Cookie name to fall back to when the header is absent. */
   readonly cookie?: string;
+  /** Realm advertised in the 401 challenge; default `'s200'`. */
+  readonly realm?: string;
   /** Clock override (tests, deterministic replays); default `Date.now`.
    * Forwarded to `verifyJwt` and the JWKS resolver. */
   readonly now?: () => number;
@@ -749,6 +750,12 @@ export function jwtAuth(options: JwtAuthOptions): Middleware<State> {
   // `extractBearer` (shared with bearerAuth) takes any whitespace run,
   // either casing. An empty prefix means the whole header is the token.
   const scheme = (options.prefix ?? 'Bearer ').trimEnd();
+  // RFC 9110 §11.6.1: a 401 carries a challenge naming how to
+  // authenticate. Raw-header and cookie transports configure no scheme,
+  // so their challenge falls back to the Bearer family the token lives
+  // in — the same shape `bearerAuth` answers with.
+  const schemeName = scheme === '' ? 'Bearer' : scheme;
+  const challenge = `${schemeName} realm="${options.realm ?? 's200'}"`;
   const cookieName = options.cookie;
   const verify = options.verify;
   const staticKey: JwtKey | undefined = options.key ?? options.secret;
@@ -788,7 +795,7 @@ export function jwtAuth(options: JwtAuthOptions): Middleware<State> {
       token = getCookie(ctx, cookieName);
     }
     if (token === undefined || token === '') {
-      throw httpError(401, 'Authentication required');
+      unauthorized(challenge);
     }
     try {
       ctx.state.jwt =
@@ -803,7 +810,9 @@ export function jwtAuth(options: JwtAuthOptions): Middleware<State> {
             );
     } catch (error) {
       if (isJwtError(error)) {
-        throw httpError(401, 'Invalid token');
+        // RFC 6750 §3.1: an invalid token's challenge names the error,
+        // so clients can tell "bad credentials" from "none sent".
+        unauthorized(`${challenge}, error="invalid_token"`);
       }
       throw error;
     }

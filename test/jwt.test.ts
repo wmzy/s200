@@ -171,6 +171,28 @@ describe('jwt', () => {
     asText.should.not.equal(token);
   });
 
+  it('answers every 401 with a WWW-Authenticate challenge (RFC 9110 §11.6.1, RFC 6750 §3.1)', async () => {
+    const app = createApp();
+    use(app, jwtAuth({ secret: SECRET, realm: 'api' }));
+    get(app, '/me', (ctx) => json(ctx, { sub: (ctx.state.jwt as { sub: string }).sub }));
+
+    const missing = await handle(app, new Request('http://localhost/me'));
+    missing.status.should.equal(401);
+    missing.headers.get('www-authenticate')!.should.equal('Bearer realm="api"');
+
+    // A wrong-secret signature is a JwtError — the challenge names the
+    // error so clients can tell "bad token" from "no token".
+    const forged = await signJwt({ sub: 'u1' }, 'other-secret');
+    const invalid = await handle(
+      app,
+      new Request('http://localhost/me', {
+        headers: { authorization: `Bearer ${forged}` },
+      })
+    );
+    invalid.status.should.equal(401);
+    invalid.headers.get('www-authenticate')!.should.equal('Bearer realm="api", error="invalid_token"');
+  });
+
   it('gates routes via the middleware and stores the payload on ctx.state', async () => {
     const app = createApp();
     use(app, jwtAuth({ secret: SECRET }));

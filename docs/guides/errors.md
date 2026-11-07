@@ -78,7 +78,7 @@ Middleware listed ahead of a crashing handler observes the real error response o
 
 ## Gates throw — so `onError` owns their policy
 
-Every built-in rejection takes the error-boundary path rather than answering in place: `basicAuth`/`bearerAuth` throw a 401 `HttpError` carrying the `WWW-Authenticate` challenge, `jwtAuth` a 401, `rateLimit` a 429 with `Retry-After` plus the IETF `RateLimit-*` fields, `csrf` a 403, the validation gates a 400 (bad JSON) or 422 (schema issues), `timeout` a 503. The practical consequence: your `onError` sees gate rejections and can restyle every one of them — swap the envelope, translate messages, emit one consistent error shape — without configuring each battery. The default mapping already merges each gate's headers, so doing nothing still answers the protocol-correct 401/429/503.
+Every built-in rejection takes the error-boundary path rather than answering in place: `basicAuth`/`bearerAuth`/`jwtAuth` throw a 401 `HttpError` carrying the `WWW-Authenticate` challenge, `rateLimit` a 429 with `Retry-After` plus the IETF `RateLimit-*` fields, `csrf` a 403, the validation gates a 400 (bad JSON) or 422 (schema issues), `timeout` a 503. The practical consequence: your `onError` sees gate rejections and can restyle every one of them — swap the envelope, translate messages, emit one consistent error shape — without configuring each battery. The default mapping already merges each gate's headers, so doing nothing still answers the protocol-correct 401/429/503.
 
 The reverse shape exists deliberately: a middleware that writes a response and returns without calling `next()` short-circuits (CORS preflight 204s, cached revalidations). That bypasses `onError` by design — reserve it for answers that are not errors.
 

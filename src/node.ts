@@ -32,7 +32,7 @@ import {
 } from './fs-containment';
 import { runFinish } from './finish';
 import { drainHttpServer } from './drain';
-import { writeWebResponseToNode } from './node-bridge';
+import { awaitDrain, writeWebResponseToNode } from './node-bridge';
 import { headerRecordOf, rawHeaderPairs } from './raw-headers';
 import { safeAuthority } from './safe-host';
 
@@ -316,7 +316,7 @@ export async function serve(
   // (e.g. EADDRINUSE), so no separate error wiring is needed.
   await once(server, 'listening');
   const address = server.address();
-  const port = typeof address === 'object' && address !== null ? address.port : (options?.port ?? 0);
+  const port = typeof address === 'object' && address !== null ? address.port : (options.port ?? 0);
   const scheme = options.https !== undefined ? 'https' : 'http';
   const closeGraceMs = options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS;
   return {
@@ -524,11 +524,7 @@ async function writeResponse(
     if (bytes !== null) {
       res.writeHead(response.status, response.statusText, headers);
       if (!res.write(bytes)) {
-        await once(
-          res as unknown as import('node:events').EventEmitter,
-          'drain',
-          signal === undefined ? undefined : { signal }
-        );
+        await awaitDrain(res, signal);
       }
       res.end();
       return;

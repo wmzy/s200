@@ -269,11 +269,18 @@ export async function getHmacKey(
   );
 }
 
+/** Fresh random bytes — the one fill behind the opaque-token mints
+ * (`randomToken` here, `cspNonce` in `secure-headers`), so the entropy
+ * sourcing cannot fork between them. */
+export function randomBytes(byteLength: number): Uint8Array<ArrayBuffer> {
+  return crypto.getRandomValues(new Uint8Array(byteLength));
+}
+
 /** Random token of `byteLength` entropy bytes, base64url — the opaque
  * token mint (OAuth verifier/state, CSRF nonce) the auth batteries
  * share. */
 export function randomToken(byteLength: number): string {
-  return b64urlEncode(crypto.getRandomValues(new Uint8Array(byteLength)));
+  return b64urlEncode(randomBytes(byteLength));
 }
 
 /** The {@link hmacSign}/{@link hmacVerify} knobs: the digest (default

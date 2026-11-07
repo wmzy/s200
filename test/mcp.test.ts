@@ -85,6 +85,18 @@ describe('toolManifest', () => {
     (create?.inputSchema.required ?? []).should.deep.equal(['name']);
   });
 
+  it('publishes meta.params annotations in the tool input schema (one flag, three views)', () => {
+    const app = createApp();
+    put(app, '/users/:id', (ctx) => json(ctx, { id: ctx.params.id }));
+    describeRoute(app, 'PUT', '/users/:id', {
+      summary: 'Replace a user',
+      params: { id: { type: 'number' } },
+    });
+    const { tools } = toolManifest(app);
+    tools[0]?.inputSchema.properties.should.deep.equal({ id: { type: 'number' } });
+    (tools[0]?.inputSchema.required ?? []).should.deep.equal(['id']);
+  });
+
   it('dedupes a required name shared by the path and the body schema', () => {
     const app = createApp();
     put(app, '/users/:id', (ctx) => json(ctx, { id: ctx.params.id }));
@@ -156,6 +168,32 @@ describe('toolManifest', () => {
 });
 
 describe('createMcpHandler (JSON-RPC surface)', () => {
+  it('derives the invocation authority from the inbound Host header', async () => {
+    const app = createApp();
+    get(app, '/where', (ctx) => json(ctx, { origin: ctx.url.origin }));
+    describeRoute(app, 'GET', '/where', { summary: 'Echo origin' });
+    const handler = createMcpHandler(app);
+    // A hand-built Request keeps its host header (no fetch on the wire) —
+    // the synthesized tools/call request must answer the deployment host,
+    // not a hardcoded localhost.
+    const res = await handler(
+      new Request('http://localhost/mcp', {
+        method: 'POST',
+        headers: { host: 'api.example.com' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 30,
+          method: 'tools/call',
+          params: { name: 'get_where', arguments: {} },
+        }),
+      })
+    );
+    const body = (await res.json()) as { result: { content: { text: string }[] } };
+    JSON.parse(body.result.content[0]?.text ?? '{}').should.deep.equal({
+      origin: 'http://api.example.com',
+    });
+  });
+
   it('answers initialize with an echoed supported version, capabilities and serverInfo', async () => {
     const handler = createMcpHandler(mcpApp());
     const res = await call(handler, {

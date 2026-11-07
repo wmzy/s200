@@ -41,8 +41,11 @@ function decodeBasic(header: string): [string, string] | undefined {
 
 /** The gates' shared 401: the body is fixed, only the
  * `www-authenticate` challenge differs — thrown into the error
- * boundary. */
-function unauthorized(challenge: string): never {
+ * boundary. Exported for `jwtAuth` (RFC 9110 §11.6.1: every 401
+ * carries a challenge), so the three gates cannot drift on the shape.
+ *
+ * @internal */
+export function unauthorized(challenge: string): never {
   throw httpError(
     401,
     'Unauthorized',

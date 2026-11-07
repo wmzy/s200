@@ -296,6 +296,19 @@ function unsatisfiable(ctx: Ctx, size: number): void {
   });
 }
 
+/** The 206's length + content-range pair — one home for the size
+ * arithmetic, so the buffered and streamed range senders cannot drift
+ * on the two headers a partial response must agree on. */
+function rangeHeaders(
+  range: ByteRange,
+  total: number
+): { 'content-length': string; 'content-range': string } {
+  return {
+    'content-length': String(range.end - range.start + 1),
+    'content-range': `bytes ${range.start}-${range.end}/${total}`,
+  };
+}
+
 /**
  * Sends byte-backed content, honoring a single `Range` request with
  * 206/416 — video seeking works — and HEAD stays bodyless with
@@ -339,8 +352,7 @@ function serveBytes(
     status: 206,
     headers: {
       ...headers,
-      'content-length': String(range.end - range.start + 1),
-      'content-range': `bytes ${range.start}-${range.end}/${bytes.byteLength}`,
+      ...rangeHeaders(range, bytes.byteLength),
     },
   });
 }
@@ -386,8 +398,7 @@ function serveRange(
   const headers = withValidators(
     {
       'content-type': contentTypeFor(path),
-      'content-range': `bytes ${range.start}-${range.end}/${info.size}`,
-      'content-length': String(range.end - range.start + 1),
+      ...rangeHeaders(range, info.size),
       'accept-ranges': 'bytes',
     },
     info,

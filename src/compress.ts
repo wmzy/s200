@@ -14,7 +14,7 @@ import { parseRanges } from './accepts';
 import { collectStream } from './bytes';
 import { byteBodyOf, bytesOf } from './light';
 import { withVary } from './raw-headers';
-import { isByteBacked, rebuild } from './respond';
+import { headersFor, isByteBacked, rebuild } from './respond';
 
 export type CompressOptions = {
   /**
@@ -141,7 +141,9 @@ export function compress(options: CompressOptions = {}): Middleware {
       brotliAllowed
     );
     if (encoding === undefined) return;
-    const headers = new Headers(res.headers);
+    // The light view on the light path — one copy, no
+    // LightHeaders → platform → light round-trip (rebuild's contract).
+    const headers = headersFor(ctx, res.headers);
     headers.set('content-encoding', encoding);
     headers.delete('content-length');
     withVary(headers, 'accept-encoding');

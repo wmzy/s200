@@ -32,12 +32,14 @@ import {
   isMultipartBody,
   multipartFormSchema,
   queryEntries,
+  querySchemaOf,
   uniqueName,
   type MultipartBody,
   type RouteMeta,
 } from './meta';
 import { toJsonSchema, type SerializeSchema } from './serialize';
-import { appendQuery, fillSegments } from './pattern-fill';
+import { appendQuery, fillPath } from './pattern-fill';
+import { safeAuthority } from './safe-host';
 
 /**
  * Protocol revisions this handler negotiates. `2025-06-18` is the newest
@@ -161,7 +163,12 @@ function toolInputSchema(route: Route, meta: RouteMeta | undefined): McpTool['in
   const required = new Set<string>();
   for (const segment of route.segments) {
     if (segment._tag === 'static') continue;
-    properties[segment.name] = { type: 'string' };
+    // `meta.params` rides the same one-flag-three-views contract as
+    // `meta.query`: an annotated segment publishes its JSON Schema (the
+    // OpenAPI path-parameter view), an unannotated one the bare string.
+    const entry = meta?.params?.[segment.name];
+    properties[segment.name] =
+      entry === undefined ? { type: 'string' } : toJsonSchema(querySchemaOf(entry));
     if (paramRequired(segment)) required.add(segment.name);
   }
   if (meta?.query !== undefined) {
@@ -274,9 +281,10 @@ function bodyOf(
 function invocationRequest(
   route: Route,
   meta: RouteMeta | undefined,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  authority: string
 ): Request | undefined {
-  const filled = fillSegments(route.segments, (name) => {
+  const filled = fillPath(route.segments, (name) => {
     const value = args[name];
     return value === undefined || value === null ? undefined : String(value);
   });
@@ -292,11 +300,12 @@ function invocationRequest(
     );
   }
   const method = route.method === 'ALL' ? 'GET' : route.method;
-  // The root pattern (`[]`) fills to '' — its request still names the
-  // root path.
-  const path = filled === '' ? '/' : filled;
+  // The authority comes from the real inbound Host header through the
+  // shared safeAuthority gate — the same convention every URL-building
+  // adapter follows — so `ctx.url.origin` under `tools/call` matches the
+  // deployment host instead of always answering `http://localhost`.
   const qs = search.toString();
-  const url = qs === '' ? `http://localhost${path}` : `http://localhost${path}?${qs}`;
+  const url = qs === '' ? `http://${authority}${filled}` : `http://${authority}${filled}?${qs}`;
   const headers = new Headers();
   let body: string | undefined;
   if (meta?.body !== undefined && method !== 'GET' && method !== 'HEAD') {
@@ -427,7 +436,12 @@ export function createMcpHandler(
         if (route === undefined) {
           return rpcError(id, INVALID_PARAMS, `Unknown tool: ${params.name}`);
         }
-        const invocation = invocationRequest(route, getRouteMeta(route), args);
+        const invocation = invocationRequest(
+          route,
+          getRouteMeta(route),
+          args,
+          safeAuthority(request.headers.get('host') ?? undefined)
+        );
         if (invocation === undefined) {
           return rpcError(
             id,

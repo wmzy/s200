@@ -16,7 +16,7 @@
  * @internal
  */
 
-import { once } from 'node:events';
+import { once, type EventEmitter } from 'node:events';
 
 import { headerRecordOf } from './raw-headers';
 
@@ -33,6 +33,19 @@ export type NodeResWriter = {
   end(): unknown;
   on(event: 'drain', listener: () => void): unknown;
 };
+
+/** Socket backpressure wait: the writer's `drain` event, abort-aware.
+ * Shared by the reader loop below and `s200/node`'s byte-backed light
+ * fast path, so the backpressure semantics cannot fork between the two
+ * write paths this module owns.
+ *
+ * @internal */
+export async function awaitDrain(
+  res: NodeResWriter,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  await once(res as unknown as EventEmitter, 'drain', signal === undefined ? undefined : { signal });
+}
 
 /**
  * Writes a web `Response` to a node res: `writeHead` with the header
@@ -93,11 +106,7 @@ export async function writeWebResponseToNode(
       return;
     }
     if (!res.write(value)) {
-      await once(
-        res as unknown as import('node:events').EventEmitter,
-        'drain',
-        signal === undefined ? undefined : { signal }
-      );
+      await awaitDrain(res, signal);
     }
   }
 }

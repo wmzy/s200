@@ -15,7 +15,7 @@
 
 import type { Middleware } from './types';
 
-import { b64Encode } from './crypto-util';
+import { b64Encode, randomBytes } from './crypto-util';
 
 /** One CSP/permissions-policy directive: a value, several values, or an
  * empty array for a valueless directive (`upgrade-insecure-requests`). */
@@ -118,7 +118,10 @@ export type SecureHeadersOptions = {
  * in `policy` when the header lands — see {@link NonceCsp}.
  */
 export function cspNonce(): string {
-  return b64Encode(crypto.getRandomValues(new Uint8Array(16)));
+  // The shared entropy fill (crypto-util's randomBytes) — the same one
+  // randomToken draws from; the standard-base64 render is the shape
+  // tests and emitted CSP headers pin.
+  return b64Encode(randomBytes(16));
 }
 
 /**

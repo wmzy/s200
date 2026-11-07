@@ -14,7 +14,7 @@ import type { RouteDef, Segment, State } from './types';
 
 import { handle } from './app';
 import { createClient } from './client';
-import { fillSegments } from './pattern-fill';
+import { fillPath } from './pattern-fill';
 
 
 /**
@@ -83,10 +83,9 @@ const DEFAULT_METHODS_FOR_ALL: readonly string[] = ['GET', 'POST'];
 function probePath(segments: readonly Segment[]): string {
   // The shared fill (pattern-fill): 'p' + name is encode-inert, so every
   // capture kind gets the same placeholder and a required capture is
-  // never absent (`??` covers the impossible undefined). The root pattern
-  // fills to '' — probes spell it '/'.
-  const filled = fillSegments(segments, (name) => `p${name}`) ?? '';
-  return filled === '' ? '/' : filled;
+  // never absent (`??` covers the impossible undefined). fillPath spells
+  // the root pattern as '/' — the request-path form.
+  return fillPath(segments, (name) => `p${name}`) ?? '/';
 }
 
 /**

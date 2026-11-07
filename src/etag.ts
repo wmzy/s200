@@ -17,7 +17,7 @@
 import type { Ctx, Middleware } from './types';
 
 import { bytesOf } from './light';
-import { isByteBacked, newResponse, rebuild } from './respond';
+import { headersFor, isByteBacked, newResponse, rebuild } from './respond';
 import { toHex } from './crypto-util';
 
 export type EtagOptions = {
@@ -61,7 +61,9 @@ export function etag(options: EtagOptions = {}): Middleware {
     const bytes = await bytesOf(res);
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-1', bytes));
     const tag = `${prefix}"${toHex(digest)}"`;
-    const headers = new Headers(res.headers);
+    // The light view on the light path — one copy, no
+    // LightHeaders → platform → light round-trip (rebuild's contract).
+    const headers = headersFor(ctx, res.headers);
     headers.set('etag', tag);
     const ifNoneMatch = ctx.req.headers.get('if-none-match');
     if (ifNoneMatch !== null && etagMatches(ifNoneMatch, tag)) {

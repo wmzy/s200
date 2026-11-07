@@ -75,7 +75,7 @@ HS256/384/512, RS256/384/512, PS256/384/512, ES256/384/512, and EdDSA (Ed25519) 
 | --- | --- |
 | `signJwt(payload, key, options?)` | Compact JWT `header.payload.signature`; claims from options override same-named payload keys |
 | `verifyJwt<T>(token, key, options?)` | Verifies structure, algorithm, signature, `exp`/`nbf`, requested `aud`/`iss` → `T & RegisteredClaims`; throws `JwtError` on any failure |
-| `jwtAuth(options)` | Gate middleware: extracts the token (header `Authorization: Bearer …`, or a cookie), verifies, stores the payload on `ctx.state.jwt`; missing/invalid → `401` |
+| `jwtAuth(options)` | Gate middleware: extracts the token (header `Authorization: Bearer …`, or a cookie), verifies, stores the payload on `ctx.state.jwt`; missing/invalid → `401` with the `WWW-Authenticate` challenge (`Bearer realm="…"`, plus `error="invalid_token"` on a bad token — RFC 6750 §3.1), the same shared 401 `basicAuth`/`bearerAuth` answer |
 | `createJwksResolver(url, options?)` | Builds a `KeyResolver` over a JWKS endpoint — fetches, caches (`ttlMs`, default 5 min), picks by `kid`; a `kid` miss on an unexpired cached document forces at most one refetch per cooldown (`min(ttlMs, 30s)`) before failing (rotation races; a refetch that still misses the `kid` leaves the cached document and its refresh deadline untouched); cached per URL module-wide in an LRU bounded at 50 endpoints |
 | `isJwtError(error)` | `JwtError` predicate |
 
@@ -92,7 +92,7 @@ HS256/384/512, RS256/384/512, PS256/384/512, ES256/384/512, and EdDSA (Ed25519) 
 | `JwksOptions` | `{ ttlMs?, fetchFn?, store?, now? }` — `now` overrides the clock (ms epoch, default `Date.now`) driving document expiry and the forced-refetch cooldown |
 | `JwksStore` | `{ get(url), set(url, entry) }` — JWKS document cache; default in-process LRU, bounded at 50 URLs |
 | `JwksEntry` | `{ exp, keys }` — one cached document; `exp` is the ms-epoch refresh deadline |
-| `JwtAuthOptions` | `{ secret?, key?, keyResolver?, jwks?, keyStore?, algorithms?, audience?, issuer?, clockTolerance?, requireExpiry?, header?, prefix?, cookie?, now?, verify? }` — the `jwtAuth` gate's options (table below) |
+| `JwtAuthOptions` | `{ secret?, key?, keyResolver?, jwks?, keyStore?, algorithms?, audience?, issuer?, clockTolerance?, requireExpiry?, header?, prefix?, cookie?, realm?, now?, verify? }` — the `jwtAuth` gate's options (table below) |
 
 `JwtAuthOptions` (the `jwtAuth` gate):
 
@@ -110,6 +110,7 @@ HS256/384/512, RS256/384/512, PS256/384/512, ES256/384/512, and EdDSA (Ed25519) 
 | `header` | `'authorization'` | Header carrying the token |
 | `prefix` | `'Bearer '` | Scheme prefix naming the token in the header value — matched case-insensitively with any run of whitespace as the separator (the same extraction `bearerAuth` uses); an empty prefix means the whole header is the token |
 | `cookie` | — | Cookie name to fall back to when the header is absent |
+| `realm` | `'s200'` | Realm advertised in the 401 challenge — the same knob `basicAuth`/`bearerAuth` take |
 | `now` | `Date.now` | Clock override (tests, deterministic replays) — forwarded to `verifyJwt` and the JWKS resolver; a `now` on the `jwks` object wins |
 | `verify` | — | Custom verification (another library, exotic tokens) — the returned value lands on `ctx.state.jwt` |
 | `keyStore` | — | Key-import store forwarded to `verifyJwt`; bypasses the default in-process cache (digest keys, process-local `CryptoKey` values) |

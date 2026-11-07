@@ -30,7 +30,7 @@ const { tools } = toolManifest(app);
 
 **输入 schema** —— 一个扁平对象，三个来源按固定顺序合并（后写的组覆盖先前同名的属性，因此让参数名在来源之间保持唯一）：
 
-1. **路径参数** —— `{ type: 'string' }`，除 `:param?` 外都 required；通配符恒为 required。
+1. **路径参数** —— 带 `meta.params` 标注的段发布其 JSON Schema（与 `openapiSpec` 发射的同一视图）；未标注的保持 `{ type: 'string' }`。除 `:param?` 外都 required；通配符恒为 required。
 2. **Query 参数**（`meta.query`）—— 默认可选；`{ schema, required: true }` 标记形态把该名字列入 `required` —— 与 `openapiSpec` 输出的 `parameters[].required`、`withRouteValidation` 的 422 是同一个标记，工具调用方因此会发送路由要求的键。
 3. **Body**（`meta.body`）—— object schema 把自己的 `properties` 与 `required` 展平进顶层；其他形状嵌在必需的 `body` 键下。
 
@@ -54,7 +54,7 @@ JSON-RPC 面：
 | --- | --- |
 | `initialize` | 客户端的 `protocolVersion` 属于受支持版本时原样回显，否则回最新的受支持版本；附带 `capabilities: { tools: {} }` 与 `serverInfo` |
 | `tools/list` | 清单的 `tools`，不分页 |
-| `tools/call` | 用 `params.name` 反查清单，重建该路由的请求 —— 路径由参数填充（逐段 percent 编码；通配值逐片编码，`/` 保持段分隔符 —— 与 s200/client 同一策略）、声明的 query 名收进 query 串（数组重复键）、body 标注的键从扁平参数中取回并作为 JSON 发送 —— 再经 `handle` 运行。应答为 `{ content: [{ type: 'text', text }], isError: status >= 400 }` |
+| `tools/call` | 用 `params.name` 反查清单，重建该路由的请求 —— authority 取自入站 `Host` 头并经共享的 `safeAuthority` 门（`ctx.url.origin` 应答部署主机，与直接 HTTP 请求完全一致）、路径由参数填充（逐段 percent 编码；通配值逐片编码，`/` 保持段分隔符 —— 与 s200/client 同一策略）、声明的 query 名收进 query 串（数组重复键）、body 标注的键从扁平参数中取回并作为 JSON 发送 —— 再经 `handle` 运行。应答为 `{ content: [{ type: 'text', text }], isError: status >= 400 }` |
 | 通知（无 `id`） | `202 Accepted`，空 body |
 | 其他 | `-32601` Method not found |
 

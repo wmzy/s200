@@ -43,8 +43,11 @@ export type RouteMeta = {
    * entry as the path parameter's JSON Schema (via `toJsonSchema`, with
    * the same dedup/hoist pass as query/body schemas; parameters without
    * an entry keep the bare string schema), and `withRouteValidation`
-   * checks the captured value against it — the two views stay
-   * isomorphic. The emitted `required` stays segment-driven (`:id`
+   * checks the captured value against it — the views stay
+   * isomorphic, and `s200/mcp`'s tool input schema publishes the same
+   * JSON Schema (the bare string when unannotated) — one flag, three
+   * synchronized views, as with {@link query}. The emitted `required`
+   * stays segment-driven (`:id`
    * required, `:id?` optional): OpenAPI pins every path parameter to the
    * segment it fills.
    */

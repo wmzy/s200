@@ -30,7 +30,7 @@ A collision (same method and alphanumeric skeleton — e.g. `/a-b` vs `/a_b`) ge
 
 **Input schema** — one flat object, three sources merged in a fixed order (later groups overwrite same-named earlier properties, so keep argument names unique across them):
 
-1. **Path params** — `{ type: 'string' }`, required unless `:param?`; wildcards always required.
+1. **Path params** — an annotated `meta.params` entry publishes its JSON Schema (the same view `openapiSpec` emits); an unannotated one stays `{ type: 'string' }`. Required unless `:param?`; wildcards always required.
 2. **Query params** (`meta.query`) — optional by default; the `{ schema, required: true }` marker form lists the name under `required` — the same flag `openapiSpec` emits as `parameters[].required` and `withRouteValidation` enforces with a 422, so tool callers send what the route demands.
 3. **Body** (`meta.body`) — an object schema flattens its `properties` and `required` into the top level; any other shape nests under a required `body` key.
 
@@ -54,7 +54,7 @@ The JSON-RPC surface:
 | --- | --- |
 | `initialize` | Echoes the client's `protocolVersion` when it is one of the supported revisions, otherwise answers with the latest; `capabilities: { tools: {} }` and `serverInfo` ride along |
 | `tools/list` | The manifest's `tools`, no pagination |
-| `tools/call` | Resolves `params.name` against the manifest, rebuilds the route's request — path filled from arguments (percent-encoded per segment; wildcard values encode piecewise, so `/` stays a separator — s200/client's policy), declared query names collected into the query string (arrays repeat the key), the body annotation's keys picked back out of the flattened arguments and sent as JSON — then runs it through `handle`. The reply is `{ content: [{ type: 'text', text }], isError: status >= 400 }` |
+| `tools/call` | Resolves `params.name` against the manifest, rebuilds the route's request — authority from the inbound `Host` header through the shared `safeAuthority` gate (so `ctx.url.origin` answers the deployment host, exactly like a direct HTTP request), path filled from arguments (percent-encoded per segment; wildcard values encode piecewise, so `/` stays a separator — s200/client's policy), declared query names collected into the query string (arrays repeat the key), the body annotation's keys picked back out of the flattened arguments and sent as JSON — then runs it through `handle`. The reply is `{ content: [{ type: 'text', text }], isError: status >= 400 }` |
 | notifications (no `id`) | `202 Accepted`, empty body |
 | anything else | `-32601` Method not found |
 

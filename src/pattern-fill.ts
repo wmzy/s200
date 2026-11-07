@@ -51,6 +51,21 @@ export function fillSegments(
 }
 
 /**
+ * {@link fillSegments} with the request-path spelling: the root pattern
+ * (`[]`) fills to `'/'`, not `''` — a request URL always names the root
+ * path. The form every request-building consumer needs (MCP's invocation
+ * request, the test prober); the typed client keeps {@link fillSegments}
+ * itself because `base + path` wants the empty root.
+ */
+export function fillPath(
+  segments: readonly Segment[],
+  valueOf: (name: string) => string | undefined
+): string | undefined {
+  const filled = fillSegments(segments, valueOf);
+  return filled === '' ? '/' : filled;
+}
+
+/**
  * Appends query entries onto a `URLSearchParams`: `undefined` entries are
  * skipped, arrays repeat the key, everything else stringifies. `null` is
  * a caller policy rather than a shared one — the client's loose `query`

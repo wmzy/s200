@@ -78,7 +78,7 @@ use(app, async (ctx, next) => {
 
 ## gate 走 throw —— 因此 `onError` 握有它们的策略
 
-每一个内置拒绝都走错误边界路径而非就地应答：`basicAuth`/`bearerAuth` throw 一个携带 `WWW-Authenticate` 质询的 401 `HttpError`，`jwtAuth` 一个 401，`rateLimit` 一个带 `Retry-After` 加 IETF `RateLimit-*` 字段的 429，`csrf` 一个 403，校验 gate 一个 400（坏 JSON）或 422（schema 问题），`timeout` 一个 503。实际后果：你的 `onError` 能看到 gate 拒绝，可以统一改写它们每一个 —— 换信封、翻译消息、产出一种一致的错误形状 —— 而无需逐个配置电池。默认映射已经合并每个 gate 的头部，因此什么都不做也依然应答协议正确的 401/429/503。
+每一个内置拒绝都走错误边界路径而非就地应答：`basicAuth`/`bearerAuth`/`jwtAuth` throw 一个携带 `WWW-Authenticate` 质询的 401 `HttpError`，`rateLimit` 一个带 `Retry-After` 加 IETF `RateLimit-*` 字段的 429，`csrf` 一个 403，校验 gate 一个 400（坏 JSON）或 422（schema 问题），`timeout` 一个 503。实际后果：你的 `onError` 能看到 gate 拒绝，可以统一改写它们每一个 —— 换信封、翻译消息、产出一种一致的错误形状 —— 而无需逐个配置电池。默认映射已经合并每个 gate 的头部，因此什么都不做也依然应答协议正确的 401/429/503。
 
 反向形态是刻意存在的：写响应后不调 `next()` 直接返回的中间件会短路（CORS 预检 204、缓存再验证）。它按设计绕过 `onError` —— 留给不是错误的应答。
 

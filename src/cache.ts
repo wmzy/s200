@@ -184,7 +184,9 @@ export function cache(options: CacheOptions = {}): Middleware {
       // set it — this covers bare `new Response(...)` bodies).
       headers.push(['content-length', String(bytes.byteLength)]);
     }
-    await store.set(key, { exp: nowMs + ttl, status: res.status, headers, body: bytes });
+    // The stored deadline anchors at store time — `nowMs` predates the
+    // handler, and a slow handler must not silently eat the entry's life.
+    await store.set(key, { exp: now() + ttl, status: res.status, headers, body: bytes });
   };
 }
 

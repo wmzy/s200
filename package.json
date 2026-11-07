@@ -734,7 +734,7 @@
       "name": "proxy battery (min+gz)",
       "path": "dist/proxy.mjs",
       "gzip": true,
-      "limit": "1.62 KB"
+      "limit": "1.73 KB"
     },
     {
       "name": "load-shed battery (min+gz)",
@@ -779,7 +779,7 @@
       "name": "mcp battery (min+gz)",
       "path": "dist/mcp.mjs",
       "gzip": true,
-      "limit": "5.72 KB"
+      "limit": "5.82 KB"
     },
     {
       "name": "openapi battery: meta + openapi (min+gz)",
@@ -861,7 +861,7 @@
         "node:*"
       ],
       "gzip": true,
-      "limit": "10.53 KB"
+      "limit": "10.55 KB"
     },
     {
       "name": "unit-metrics battery (min+gz)",

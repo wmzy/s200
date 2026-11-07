@@ -62,6 +62,7 @@ import type { Ctx, Middleware } from './types';
 
 import { httpError } from './errors';
 import { adoptResponse } from './respond';
+import { composeSignals } from './signal';
 import { splitTokens } from './raw-headers';
 
 /** Hop-by-hop header names (RFC 9110 §7.6.1) — never forwarded either way. */
@@ -211,8 +212,11 @@ export async function proxyRequest(
   if (address !== undefined && address !== '') {
     appendForwarded(headers, 'x-forwarded-for', address);
   }
+  // The shared composition layer, not a bare AbortSignal.any: proxy is
+  // cross-runtime, and runtimes without it degrade through the manual
+  // listener linkage instead of throwing at request time.
   const signal =
-    init.signal === undefined ? ctx.signal : AbortSignal.any([ctx.signal, init.signal]);
+    init.signal === undefined ? ctx.signal : composeSignals(ctx.signal, init.signal);
   const body = ctx.req.body;
   let upstream: Response;
   try {
