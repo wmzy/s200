@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.3](https://github.com/wmzy/s200/compare/v0.4.2...v0.4.3) (2026-12-17)
+
+### Bug Fixes
+
+* harden rate-limit keying, HMAC cache, jwt expiry, proxy headers ([33291e5](https://github.com/wmzy/s200/commit/33291e5a270cf5e585f5d3fe07aecafa9f23318a))
+* RFC-correct jwtAuth 401s, mcp Host authority, cache ttl anchor; share drain/range/entropy helpers ([262fdca](https://github.com/wmzy/s200/commit/262fdca74377265eef53495cc53488a4ec4b7ce7))
+
 ## [0.4.2](https://github.com/wmzy/s200/compare/v0.4.1...v0.4.2) (2026-10-31)
 
 
