@@ -6,17 +6,15 @@
  *   - `jwtAuth` as a route-scoped gate on /me and /articles
  *   - `jsonBody` (s200/validate) wrapping a hand-rolled parse fn — the
  *     parsed article lands on `ctx.state.validated`
- *   - error responses are materialized inside the chain, so a middleware
- *     listed ahead of the gate can stamp `WWW-Authenticate` on the unwind
  *
  * Users: ada/lovelace, alan/turing.
  */
-import type { App, Middleware } from 's200';
+import type { App } from 's200';
 
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-import { createApp, get, httpError, json, post, readJson, use } from 's200';
+import { createApp, get, httpError, json, post, readJson } from 's200';
 import { jwtAuth, signJwt } from 's200/jwt';
 import { jsonBody } from 's200/validate';
 import { serve } from 's200/node';
@@ -54,24 +52,12 @@ const parseArticle = (data: unknown): Omit<Article, 'id'> => {
   return { title: title.trim(), body };
 };
 
-/** `jwtAuth` answers 401 in place but sends no challenge header of its own.
- * Registered as an app-level (prefix-scoped) middleware, this runs ABOVE
- * the route error boundary — by the time `await next()` settles, the 401
- * is already materialized on `ctx.res` and can be stamped per RFC 7235. */
-const bearerChallenge: Middleware = async (ctx, next) => {
-  await next();
-  if (ctx.res?.status === 401) {
-    ctx.res.headers.set('www-authenticate', 'Bearer');
-  }
-};
-
-/** The gate every protected route shares. */
+/** The gate every protected route shares. `jwtAuth` answers 401 with its own
+ * RFC 9110 / 6750 `WWW-Authenticate` challenge (`Bearer realm="…"`, plus
+ * `error="invalid_token"` when the token fails verification). */
 const requireJwt = jwtAuth({ secret: JWT_SECRET });
 
 export const app: App = createApp();
-
-use(app, '/me', bearerChallenge);
-use(app, '/articles', bearerChallenge);
 
 let nextId = 1;
 const articles = new Map<string, Article>();

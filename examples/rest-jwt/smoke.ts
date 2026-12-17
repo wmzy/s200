@@ -47,27 +47,27 @@ try {
   );
   const auth = { authorization: `Bearer ${loginBody.token}` };
 
-  // /me without a token: 401 + RFC 7235 challenge (stamped by the example's
-  // prefix middleware on the unwind — the boundary materializes the 401).
+  // /me without a token: 401 + RFC 9110 challenge from jwtAuth.
   const anonymous = await fetch(`${base}/me`);
   check('/me without token → 401', anonymous.status === 401);
   check(
-    '/me 401 carries WWW-Authenticate: Bearer',
-    anonymous.headers.get('www-authenticate') === 'Bearer'
+    '/me 401 carries WWW-Authenticate: Bearer challenge',
+    anonymous.headers.get('www-authenticate') === 'Bearer realm="s200"'
   );
 
-  // A structurally valid but wrongly signed token: still 401 + challenge.
+  // A structurally valid but wrongly signed token: still 401 + challenge
+  // naming the error (RFC 6750 §3.1).
   const [head, payload] = (loginBody.token ?? '').split('.');
   const forged = `${head}.${payload}.Zm9yZ2Vk`;
   const badToken = await fetch(`${base}/me`, { headers: { authorization: `Bearer ${forged}` } });
   check('/me with bad signature → 401', badToken.status === 401);
   check(
-    'bad-signature 401 says Invalid token',
-    ((await badToken.json()) as { error?: string }).error === 'Invalid token'
+    'bad-signature 401 says Unauthorized',
+    ((await badToken.json()) as { error?: string }).error === 'Unauthorized'
   );
   check(
-    'bad-signature 401 carries WWW-Authenticate',
-    badToken.headers.get('www-authenticate') === 'Bearer'
+    'bad-signature 401 carries invalid_token challenge',
+    badToken.headers.get('www-authenticate') === 'Bearer realm="s200", error="invalid_token"'
   );
 
   // /me with the real token returns the verified payload (sub: ada).

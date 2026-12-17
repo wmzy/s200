@@ -43,15 +43,17 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # semantic-release 26（及 @semantic-release/* 新主版本）要求 node >= 26.13。
+          node-version: 26
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
 
-      # OIDC trusted publishing 的硬下限是 npm 11.5.1；Node 22 自带 npm 10.x，
-      # 而 @semantic-release/npm 交换 OIDC 成功后不落 .npmrc、指望 npm CLI
-      # 自己完成 trusted publishing——npm 10.x 下 publish 必 ENEEDAUTH
-      # （0.4.0 前两次发布失败的实际根因，见 semantic-release/npm#1054）。
+      # OIDC trusted publishing 的硬下限是 npm 11.5.1。Node 26 自带 npm 11.x
+      # 已满足下限，但仍显式升级到 latest 以拿到最新的 OIDC/trusted publishing
+      # 修复（@semantic-release/npm 交换 OIDC 成功后不落 .npmrc、指望 npm CLI
+      # 自己完成 trusted publishing——npm 版本过旧时 publish 会 ENEEDAUTH，
+      # 见 0.4.0 前两次发布失败与 semantic-release/npm#1054）。
       - name: Use npm with OIDC trusted publishing
         run: npm install -g npm@latest
 
@@ -114,7 +116,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
@@ -139,7 +141,7 @@ jobs:
           GITHUB_REF: refs/heads/${{ github.event.pull_request.base.ref }}
         run: |
           set -o pipefail
-          npx semantic-release --dry-run 2>&1 | tee semantic-release-dry-run.log
+          pnpm exec semantic-release --dry-run 2>&1 | tee semantic-release-dry-run.log
           # 预演必须产出确定结论：要么算出下一版本，要么明确「无可发布变更」。
           # 若伪装失效（semantic-release 升级改了行为/日志），宁可挂红也不
           # 假绿。
