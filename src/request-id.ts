@@ -28,7 +28,10 @@ export function requestId(options: RequestIdOptions = {}): Middleware {
       id = generator();
     }
     ctx.state.requestId = id;
-    ctx.req.headers.set(header, id);
+    // The id rides `ctx.state` and the response only: inbound Request
+    // headers are immutable on edge runtimes (Cloudflare Workers), and
+    // mutating a caller-supplied Request would leak the id into the
+    // caller's object. Handlers and inner middleware read the state slot.
     return next().then(() => {
       setHeader(ctx, header, id);
     });

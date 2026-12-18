@@ -27,6 +27,40 @@ describe('requestId', function () {
     res.headers.get('x-request-id')!.should.equal('trace-123');
   });
 
+  it('does not mutate the inbound Request headers (read-only platforms and callers)', async function () {
+    const app = createApp();
+    use(app, requestId({ generator: () => 'generated-1' }));
+    get(app, '/', (ctx) => new Response(ctx.state.requestId as string));
+    const req = new Request('http://localhost/');
+    const res = await handle(app, req);
+    res.status.should.equal(200);
+    res.headers.get('x-request-id')!.should.equal('generated-1');
+    (await res.text()).should.equal('generated-1');
+    // The caller's Request is untouched.
+    req.headers.has('x-request-id').should.be.false;
+
+    // A platform Request whose headers reject writes (Cloudflare Workers)
+    // must serve the request instead of throwing.
+    const locked = new Request('http://localhost/');
+    const realHeaders = locked.headers;
+    const readOnly = new Proxy(realHeaders, {
+      get(target, property) {
+        if (property === 'set' || property === 'append' || property === 'delete') {
+          return () => {
+            throw new TypeError('immutable headers');
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    Object.defineProperty(locked, 'headers', { value: readOnly });
+    const immutable = await handle(app, locked);
+    immutable.status.should.equal(200);
+    immutable.headers.get('x-request-id')!.should.equal('generated-1');
+    (await immutable.text()).should.equal('generated-1');
+  });
+
   it('stamps error responses too — the error boundary materializes them inside the chain', async function () {
     const app = createApp();
     use(app, requestId());

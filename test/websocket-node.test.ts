@@ -886,6 +886,7 @@ describe('websocket negotiation (subprotocol, deflate, heartbeat)', () => {
 
 describe('websocket over TLS (wss, node global WebSocket client)', () => {
   let server: NodeServer;
+  let upgradeProtocol: string | undefined;
   const priorTlsSetting = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
 
   beforeAll(async () => {
@@ -894,9 +895,17 @@ describe('websocket over TLS (wss, node global WebSocket client)', () => {
     // (restored in afterAll).
     process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
     const app = createApp();
-    upgradeWebSocket(app, '/echo', (socket) => {
-      socket.onMessage((data) => socket.send(data));
-    });
+    upgradeWebSocket(
+      app,
+      '/echo',
+      async (ctx, next) => {
+        upgradeProtocol = ctx.url.protocol;
+        await next();
+      },
+      (socket) => {
+        socket.onMessage((data) => socket.send(data));
+      }
+    );
     server = await serve(app, {
       port: 0,
       https: { key: await readFile(KEY_PATH), cert: await readFile(CERT_PATH) },
@@ -920,6 +929,7 @@ describe('websocket over TLS (wss, node global WebSocket client)', () => {
       ws.addEventListener('open', () => resolve(), { once: true });
       ws.addEventListener('error', () => reject(new Error('wss connection failed')), { once: true });
     });
+    upgradeProtocol?.should.equal('https:');
     const echoed = new Promise<string>((resolve) => {
       ws.addEventListener('message', (event) => resolve(event.data as string), { once: true });
     });

@@ -321,22 +321,73 @@ describe('readStream is terminal for the body', () => {
 });
 
 describe('readStream defaults', () => {
-  it('streams an unlimited body with no options', async () => {
-    // 200 KB of deterministic bytes — far past any plausible implicit
-    // default, proving no options means no limit.
-    const payload = new Uint8Array(200_000);
-    for (let i = 0; i < payload.length; i++) {
-      payload[i] = (i * 7 + 13) & 0xff;
-    }
-    const chunks: Uint8Array[] = [];
-    for (let offset = 0; offset < payload.length; offset += 8192) {
-      chunks.push(payload.slice(offset, offset + 8192));
-    }
+  it('enforces the 16 MiB default mid-stream with 413 and cancels the source', async () => {
+    const limit = 16 * 1024 * 1024;
+    const chunkSize = 64 * 1024;
+    let cancelled = false;
 
     const app = createApp();
-    post(app, '/', (ctx) => new Response(readStream(ctx)));
+    post(app, '/', async (ctx) => {
+      const reader = readStream(ctx).getReader();
+      let delivered = 0;
+      try {
+        for (;;) {
+          const result = await reader.read();
+          if (result.done) break;
+          delivered += result.value.byteLength;
+        }
+        return Response.json({ status: 0, message: '', delivered });
+      } catch (error) {
+        const err = error as HttpError;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return Response.json({
+          status: err.status,
+          message: err.message,
+          delivered,
+        });
+      }
+    });
 
-    const res = await handle(app, bodyRequest(chunkedSource(chunks)));
-    new Uint8Array(await res.arrayBuffer()).should.deep.equal(payload);
+    const res = await handle(
+      app,
+      bodyRequest(
+        pacedSource(limit + 2 * chunkSize, chunkSize, () => {
+          cancelled = true;
+        })
+      )
+    );
+    const report = (await res.json()) as {
+      status: number;
+      message: string;
+      delivered: number;
+    };
+    report.status.should.equal(413);
+    report.message.should.equal('Request body too large');
+    report.delivered.should.be.at.most(limit + chunkSize);
+    cancelled.should.equal(true);
+  });
+
+  it('lifts the 16 MiB default with Infinity', async () => {
+    const limit = 16 * 1024 * 1024;
+    const chunkSize = 64 * 1024;
+    const total = limit + chunkSize;
+
+    const app = createApp();
+    post(app, '/', async (ctx) => {
+      const reader = readStream(ctx, {
+        limit: Number.POSITIVE_INFINITY,
+      }).getReader();
+      let bytes = 0;
+      for (;;) {
+        const result = await reader.read();
+        if (result.done) break;
+        bytes += result.value.byteLength;
+      }
+      return Response.json({ bytes });
+    });
+
+    const res = await handle(app, bodyRequest(pacedSource(total, chunkSize)));
+    res.status.should.equal(200);
+    (await res.json()).should.deep.equal({ bytes: total });
   });
 });

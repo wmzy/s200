@@ -79,7 +79,7 @@ readStream(ctx, options?): ReadableStream<Uint8Array> // 从不缓冲；预算�
 
 | 字段 | 默认 | 含义 |
 | --- | --- | --- |
-| `limit` | 无限 | 最大体字节数；超限体以 `413` `HttpError` 在接收中途拒绝，并取消平台体 |
+| `limit` | `16 MiB` | 最大体字节数；超限体以 `413` `HttpError` 在接收中途拒绝，并取消平台体（`Number.POSITIVE_INFINITY` 解除预算） |
 
 - `ctx.signal` 全程生效：已中止的信号在触碰流之前就拒绝；读取中中止会取消源并以 `AbortError` 拒绝。
 - `readForm` 把缓存字节经合成 `Request` 重放，使平台解析器看到原始 content-type。

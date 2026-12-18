@@ -118,13 +118,14 @@ Incremental `multipart/form-data` parsing — the whole body is **never** buffer
 ```ts
 import { streamForm } from 's200/multipart';
 await streamForm(ctx, (part) => { /* part.name, part.data, … */ });
-// streamForm(ctx, onPart, options?) — options.limit budgets the whole body;
+// streamForm(ctx, onPart, options?) — options.limit budgets the whole body
+// (default 16 MiB; Infinity lifts it);
 // maxParts (default 256) and maxPartSize (default 8 MiB) bound the form
 ```
 
 `FormPart`: `{ name: string; filename?: string; contentType?: string; data: Uint8Array }` — binary-safe, byte-exact.
 
-Memory is bounded per part, not per body: one part's bytes accumulate until its delimiter arrives, plus a scan window across chunk edges. A part's header block is capped at 16 KiB and transport padding at 256 bytes; a body crossing either is rejected as malformed. The accumulation itself is capped mid-stream: `maxPartSize` (default 8 MiB) rejects an oversized part with a `413` `HttpError` while its bytes are still arriving (the part is never fully buffered), and `maxParts` (default 256) rejects a form of endless parts at the offending part's headers — the platform body is cancelled either way. `Number.POSITIVE_INFINITY` lifts either cap. The `limit` budget rejects an oversized upload with a `413` while the body streams; an aborted `ctx.signal` surfaces as an `AbortError`; a second read of an already-streamed body rejects with a `409`.
+Memory is bounded per part, not per body: one part's bytes accumulate until its delimiter arrives, plus a scan window across chunk edges. A part's header block is capped at 16 KiB and transport padding at 256 bytes; a body crossing either is rejected as malformed. The accumulation itself is capped mid-stream: `maxPartSize` (default 8 MiB) rejects an oversized part with a `413` `HttpError` while its bytes are still arriving (the part is never fully buffered), and `maxParts` (default 256) rejects a form of endless parts at the offending part's headers — the platform body is cancelled either way. `Number.POSITIVE_INFINITY` lifts either cap. The `limit` budget (default 16 MiB) rejects an oversized upload with a `413` while the body streams; an aborted `ctx.signal` surfaces as an `AbortError`; a second read of an already-streamed body rejects with a `409`.
 
 ## Upload (`s200/upload`)
 
@@ -140,7 +141,7 @@ const result = await uploadForm(
   // filenames are raw client input — sanitize before they meet a path
   (file) => writeFile(join(dir, safeFilename(file.filename)), file.data),   // the sink
   {
-    limit: 10 * 1024 * 1024,          // total body budget, enforced while streaming
+    limit: 10 * 1024 * 1024,          // total body budget (default 16 MiB), enforced while streaming
     maxFileSize: 5 * 1024 * 1024,     // per-file cap (413); files only, mid-stream only above the 8 MiB streaming floor
     maxFiles: 8,                        // file-part cap (413)
     accept: ['image/'],                 // content-type allowlist (415)
@@ -164,7 +165,7 @@ const result = await uploadForm(
 | `UploadedFile` | `{ name, filename, contentType?, size, id? }` |
 | `UploadResult` | `{ files: readonly UploadedFile[]; fields: QueryRecord }` |
 
-Gates: `accept` (415) and `maxFiles` (413) run at part delivery; `maxFileSize` caps FILE parts only — a file over the cap rejects with a `413` (naming the file and the limit) before the sink sees it, at part completion for a file below the 8 MiB streaming floor and mid-stream above it (the crossing byte rejects, the source is cancelled). Text fields are never bounded by it: they keep the total `limit` plus the stream's own 8 MiB per-part default. `maxParts` (default 256, fields included) rejects endless-part forms mid-stream the same way. Every rejection and any sink error abort the upload: the parse stops, the platform source is cancelled, the error bubbles. A part is the unit of buffering: each file sits fully in memory by the time the sink sees it — for truly huge files, use `streamForm` directly.
+Gates: `accept` (415) and `maxFiles` (413) run at part delivery; `maxFileSize` caps FILE parts only — a file over the cap rejects with a `413` (naming the file and the limit) before the sink sees it, at part completion for a file below the 8 MiB streaming floor and mid-stream above it (the crossing byte rejects, the source is cancelled). Text fields are never bounded by it: they keep the total `limit` (default 16 MiB, `Infinity` lifts it) plus the stream's own 8 MiB per-part default. `maxParts` (default 256, fields included) rejects endless-part forms mid-stream the same way. Every rejection and any sink error abort the upload: the parse stops, the platform source is cancelled, the error bubbles. A part is the unit of buffering: each file sits fully in memory by the time the sink sees it — for truly huge files, use `streamForm` directly.
 
 Content sniffing is an injection seam, not a feature: `sniff` receives the first `sniffBytes` (default 512) of every file part plus the part itself, and its verdict decides whether the declared Content-Type is trustworthy — `false` rejects with a `415` (gate order `accept` → `maxFiles` → `maxFileSize` → `sniff` → sink, so an allowlist miss never reaches the hook, and field parts are never sniffed). No magic tables ship — the classic signatures are a three-line predicate:
 

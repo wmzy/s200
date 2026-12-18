@@ -516,4 +516,27 @@ describe('streamForm', () => {
     lifted.parts.length.should.equal(1);
     lifted.parts[0]!.data.length.should.equal(big.length);
   });
+
+  it('inherits the 16 MiB total default, cancelling the source before a part completes', async () => {
+    const chunk = new Uint8Array(64 * 1024).fill(0x78);
+    let cancelled = false;
+    const outcome = await runForm(
+      stallingBody(
+        [
+          text(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="big"\r\n\r\n`),
+          // 16 MiB + one chunk of part data, with no closing delimiter.
+          ...Array.from({ length: 257 }, () => chunk),
+        ],
+        () => {
+          cancelled = true;
+        }
+      ),
+      CONTENT_TYPE,
+      { maxPartSize: Number.POSITIVE_INFINITY }
+    );
+    (outcome.error as { status: number }).status.should.equal(413);
+    (outcome.error as { message: string }).message.should.equal('Request body too large');
+    outcome.parts.length.should.equal(0);
+    cancelled.should.equal(true);
+  });
 });

@@ -124,7 +124,12 @@ function acceptUpgrade(
   // `s200/node`'s request URLs (safe-host.ts): unsafe falls back to
   // localhost, and the upgrade proceeds on the real path.
   const host = safeAuthority(req.headers.host);
-  const url = new URL(req.url ?? '/', `http://${host}`);
+  // Upgrade happens before a Request exists; TLS sockets expose `encrypted`
+  // (HTTP/2 has no upgrade event, so HTTP/1.1-over-TLS is the only TLS
+  // path here).
+  const encrypted =
+    (req.socket as { readonly encrypted?: boolean } | undefined)?.encrypted === true;
+  const url = new URL(req.url ?? '/', `${encrypted ? 'https' : 'http'}://${host}`);
   const matched = matchWebSocket(app, url.pathname);
   if (matched === undefined) {
     socket.destroy();

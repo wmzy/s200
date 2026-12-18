@@ -32,12 +32,19 @@ type BufferedCache = {
 
 type BodyCache = StreamedMarker | BufferedCache;
 
+/** Default byte budget for every body read path: 16 MiB. It sits above the
+ * 8 MiB per-part multipart default so a form gets to its more specific
+ * per-part bound first, while still bounding an unbounded request body.
+ * `Number.POSITIVE_INFINITY` lifts it for trusted callers. */
+const DEFAULT_BODY_LIMIT = 16 * 1024 * 1024;
+
 export type BodyOptions = {
   /**
    * Maximum body size in bytes. The first read counts bytes as they arrive
    * and rejects oversize bodies with a 413 `HttpError` before buffering
    * them whole; a later limited read of an already-buffered body enforces
-   * the same limit after the fact. Default: unlimited.
+   * the same limit after the fact. Default: 16 MiB
+   * (`Number.POSITIVE_INFINITY` lifts the budget).
    *
    * `readStream` enforces the same budget without buffering: the stream
    * counts bytes as they flow through, errors with a 413 `HttpError` the
@@ -120,16 +127,14 @@ function readChunk(
 
 /**
  * Reads the request body with a byte budget: counts as the stream arrives
- * and throws the moment the limit is crossed, so an oversized body never
- * sits in memory. The reader is abandoned (not cancelled) at that point —
- * the platform decides whether the connection drains or closes, and the
- * 413 is still delivered. `limit === undefined` is the unlimited
- * cooperative path: same loop, no budget, raced against `signal` so an
- * aborted request stops buffering.
+ * and cancels the source the moment the limit is crossed, so an oversized
+ * body never sits in memory and the platform stops receiving it. The
+ * loop is raced against `signal` so an aborted request stops buffering
+ * too; `Number.POSITIVE_INFINITY` flows through without ever crossing.
  */
 async function readLimited(
   req: Request,
-  limit: number | undefined,
+  limit: number,
   signal: AbortSignal | undefined
 ): Promise<ArrayBuffer> {
   const reader = req.body!.getReader();
@@ -139,7 +144,8 @@ async function readLimited(
     const { done, value } = await readChunk(reader, signal);
     if (done) break;
     size += value.byteLength;
-    if (limit !== undefined && size > limit) {
+    if (size > limit) {
+      void reader.cancel().catch(() => undefined);
       throw bodyTooLarge();
     }
     chunks.push(value);
@@ -150,7 +156,7 @@ async function readLimited(
   return concatBytes(chunks, size).buffer;
 }
 
-function cacheFor(ctx: Ctx, limit: number | undefined): BufferedCache {
+function cacheFor(ctx: Ctx, limit: number): BufferedCache {
   throwIfAborted(ctx.signal);
   const cached = bodyCache.get(ctx);
   if (cached !== undefined) {
@@ -160,9 +166,9 @@ function cacheFor(ctx: Ctx, limit: number | undefined): BufferedCache {
       // empty body as if it were the real one.
       throw httpError(409, 'Body already streamed');
     }
-    if (limit !== undefined) {
-      // The bytes were already buffered by an earlier unlimited read — a
-      // later limited read can only enforce after the fact.
+    if (limit !== Number.POSITIVE_INFINITY) {
+      // The bytes were already buffered by an earlier read — a later
+      // tighter budget can only enforce after the fact.
       cached.raw = cached.raw.then((buffer) => {
         if (buffer.byteLength > limit) {
           throw bodyTooLarge();
@@ -177,7 +183,7 @@ function cacheFor(ctx: Ctx, limit: number | undefined): BufferedCache {
   // raw promise instead of hanging or replaying stale bytes.
   const cooperative = isCooperative(ctx.signal);
   const raw =
-    !cooperative && limit === undefined
+    !cooperative && limit === Number.POSITIVE_INFINITY
       ? ctx.req.arrayBuffer()
       : ctx.req.body === null
         ? Promise.resolve(new ArrayBuffer(0))
@@ -191,7 +197,7 @@ export async function readText(
   ctx: Ctx,
   options: BodyOptions = {}
 ): Promise<string> {
-  const cache = cacheFor(ctx, options.limit);
+  const cache = cacheFor(ctx, options.limit ?? DEFAULT_BODY_LIMIT);
   // Awaiting `raw` here surfaces a later limited read's post-hoc size
   // rejection even when text is already cached.
   const bytes = await cache.raw;
@@ -217,7 +223,7 @@ export async function readForm(
   ctx: Ctx,
   options: BodyOptions = {}
 ): Promise<FormData> {
-  const cache = cacheFor(ctx, options.limit);
+  const cache = cacheFor(ctx, options.limit ?? DEFAULT_BODY_LIMIT);
   if (cache.form === undefined) {
     const bytes = await cache.raw;
     // The original stream may already be consumed by readText/readJson;
@@ -250,13 +256,13 @@ function erroredStream(error: unknown): ReadableStream<Uint8Array> {
  * prior rejection, so concurrent waiters and late streamers agree. */
 function replayStream(
   cache: BufferedCache,
-  limit: number | undefined
+  limit: number
 ): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     start(controller) {
       cache.raw.then(
         (buffer) => {
-          if (limit !== undefined && buffer.byteLength > limit) {
+          if (buffer.byteLength > limit) {
             controller.error(bodyTooLarge());
             return;
           }
@@ -289,7 +295,7 @@ function replayStream(
  */
 function streamSource(
   source: ReadableStream<Uint8Array>,
-  limit: number | undefined,
+  limit: number,
   signal: AbortSignal | undefined
 ): ReadableStream<Uint8Array> {
   const reader = source.getReader();
@@ -330,7 +336,7 @@ function streamSource(
             return;
           }
           size += result.value.byteLength;
-          if (limit !== undefined && size > limit) {
+          if (size > limit) {
             settled = true;
             detach();
             // The budget is crossed: the consumer sees the 413, the
@@ -377,7 +383,8 @@ function streamSource(
  * moment the budget is crossed the stream errors with a 413 `HttpError`
  * and the platform body is cancelled so the upload stops being received.
  * Chunks already delivered to the consumer stay delivered: on error the
- * consumer must discard what it received.
+ * consumer must discard what it received. The default budget is 16 MiB;
+ * `Number.POSITIVE_INFINITY` lifts it.
  *
  * `ctx.signal` is honored end to end: an already-aborted signal yields a
  * stream whose first `read()` rejects with the `AbortError`; aborting
@@ -391,7 +398,7 @@ export function readStream(
   ctx: Ctx,
   options: BodyOptions = {}
 ): ReadableStream<Uint8Array> {
-  const { limit } = options;
+  const limit = options.limit ?? DEFAULT_BODY_LIMIT;
   const signal = ctx.signal;
   // A dead request never touches the source: the stream is born errored,
   // the platform body is cancelled and the cache is parked as streamed.

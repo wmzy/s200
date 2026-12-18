@@ -15,6 +15,7 @@
 
 import type { Ctx, Middleware } from './types';
 
+import { concatBytes } from './bytes';
 import { newResponse } from './respond';
 import { assertNonNegativeInteger } from './assert';
 import { lruSet } from './bounded-collections';
@@ -64,6 +65,33 @@ export type CacheStore = {
 };
 
 const DEFAULT_METHODS = ['GET'];
+
+/** Reads a cloned response body under a byte budget: counts chunks as they
+ * arrive and returns `null` once the cap is crossed (cancelling the clone
+ * branch, leaving the delivered response readable). Bounded by `limit` plus
+ * one source chunk instead of buffering the whole stream before rejecting. */
+async function readBounded(
+  stream: ReadableStream<Uint8Array>,
+  limit: number
+): Promise<Uint8Array | null> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      // Fire-and-forget: the tee's cancel promise settles only once the
+      // delivered branch finishes, so awaiting it would hold the response
+      // until the client drains the body.
+      void reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  return concatBytes(chunks, total);
+}
 
 /** The default store: a bounded Map with refresh-on-hit recency (LRU-ish —
  * Map iteration order is insertion order, eviction drops the oldest). */
@@ -169,9 +197,16 @@ export function cache(options: CacheOptions = {}): Middleware {
       return;
     }
     // Clone before consuming: the original response must still stream to
-    // the client that triggered the store.
-    const bytes = new Uint8Array(await res.clone().arrayBuffer());
-    if (bytes.byteLength > sizeLimit) {
+    // the client that triggered the store. The clone's body is read with
+    // the byte budget applied while chunks arrive (not after arrayBuffer()
+    // buffered the whole stream) — an oversized response is abandoned at
+    // the cap and left uncached.
+    const cloned = res.clone();
+    if (cloned.body === null) {
+      return;
+    }
+    const bytes = await readBounded(cloned.body, sizeLimit);
+    if (bytes === null) {
       return;
     }
     const headers: [string, string][] = [];

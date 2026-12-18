@@ -56,6 +56,19 @@ import { runShards } from 's200/executor';
 import { createUnitMetrics, unitMetricsEndpoint } from 's200/unit-metrics';
 import { loadShed } from 's200/load-shed';
 import { createCircuitBreaker, breakerCall } from 's200/circuit-breaker';
+import { serve } from 's200/bun';
+import { timing, startTiming } from 's200/timing';
+import { createProxy, proxyRequest } from 's200/proxy';
+import {
+  createPkcePair,
+  randomState,
+  buildAuthorizeUrl,
+  exchangeCode,
+  refreshToken,
+  clientCredentials,
+} from 's200/oauth';
+import { createLambdaHandler } from 's200/aws-lambda';
+import { createVercelHandler } from 's200/vercel';
 ```
 
 ## CORS

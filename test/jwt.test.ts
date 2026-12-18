@@ -9,13 +9,33 @@ import { json } from '../src/respond';
 
 // vitest's should chain has no chai-as-promised plugins (no `rejectedWith`),
 // so capture rejections manually and assert on the tagged value.
-async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
+async function rejectionOf(value: unknown): Promise<unknown> {
   try {
-    await promise;
+    await value;
   } catch (error) {
     return error;
   }
   return undefined; // resolved — property assertions below will fail
+}
+
+/** Signs raw header/payload JSON text with HS256 for shape probes. */
+async function signRaw(
+  headerJson: string,
+  payloadJson: string,
+  secret: string
+): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const data = `${b64url(headerJson)}.${b64url(payloadJson)}`;
+  const sig = new Uint8Array(
+    await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data))
+  );
+  return `${data}.${b64urlEncode(sig)}`;
 }
 
 describe('jwt', () => {
@@ -191,6 +211,51 @@ describe('jwt', () => {
     );
     invalid.status.should.equal(401);
     invalid.headers.get('www-authenticate')!.should.equal('Bearer realm="api", error="invalid_token"');
+  });
+
+  it('rejects non-object header and payload values as JwtErrors', async () => {
+    for (const badHeader of ['null', '[]', '5', '"x"']) {
+      const token = `${b64url(badHeader)}.${b64url('{"sub":"u1"}')}.AAAA`;
+      const error = (await rejectionOf(verifyJwt(token, SECRET))) as Error;
+      isJwtError(error).should.be.true;
+      error.message.should.match(/malformed token header/);
+    }
+    for (const badPayload of ['null', '[]', '5', '"x"']) {
+      const token = await signRaw('{"alg":"HS256"}', badPayload, SECRET);
+      const error = (await rejectionOf(verifyJwt(token, SECRET))) as Error;
+      isJwtError(error).should.be.true;
+      error.message.should.match(/malformed token payload/);
+    }
+    // Prototype-chain names are not in the algorithm table.
+    for (const inherited of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+      const token = `${b64url(JSON.stringify({ alg: inherited }))}.${b64url('{"sub":"u1"}')}.AAAA`;
+      const error = (await rejectionOf(verifyJwt(token, SECRET))) as Error;
+      isJwtError(error).should.be.true;
+      error.message.should.match(/unsupported algorithm/);
+    }
+  });
+
+  it('maps malformed header and payload shapes to 401 through jwtAuth', async () => {
+    const app = createApp();
+    use(app, jwtAuth({ secret: SECRET }));
+    get(app, '/me', () => new Response('ok'));
+    const tokens = [
+      `${b64url('null')}.${b64url('{"sub":"u1"}')}.AAAA`,
+      `${b64url('{"alg":"constructor"}')}.${b64url('{"sub":"u1"}')}.AAAA`,
+      await signRaw('{"alg":"HS256"}', 'null', SECRET),
+      await signRaw('{"alg":"HS256"}', '5', SECRET),
+      await signRaw('{"alg":"HS256"}', '[1]', SECRET),
+    ];
+    for (const token of tokens) {
+      const res = await handle(
+        app,
+        new Request('http://localhost/me', {
+          headers: { authorization: `Bearer ${token}` },
+        })
+      );
+      res.status.should.equal(401);
+      res.headers.get('www-authenticate')!.should.contain('error="invalid_token"');
+    }
   });
 
   it('gates routes via the middleware and stores the payload on ctx.state', async () => {
@@ -914,6 +979,275 @@ describe('jwt', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('fails JWKS fetches as JwtErrors on timeout, abort and network errors', async () => {
+    let receivedSignal: AbortSignal | undefined;
+    const timed = createJwksResolver('https://idp-timeout.test/jwks', {
+      timeoutMs: 25,
+      fetchFn: (_url, init) => {
+        receivedSignal = init?.signal ?? undefined;
+        return new Promise<Response>(() => undefined);
+      },
+    });
+    const timeoutError = (await rejectionOf(timed({ alg: 'ES256' }))) as Error;
+    isJwtError(timeoutError).should.be.true;
+    timeoutError.message.should.match(/jwks fetch timed out after 25 ms/);
+    receivedSignal?.should.be.an.instanceOf(AbortSignal);
+
+    let bodyCancelled = false;
+    const stallingBodyResolver = createJwksResolver('https://idp-body-timeout.test/jwks', {
+      timeoutMs: 25,
+      fetchFn: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            cancel() {
+              bodyCancelled = true;
+            },
+          }),
+          { status: 200 }
+        ),
+    });
+    const bodyTimeout = (await rejectionOf(
+      stallingBodyResolver({ alg: 'ES256' })
+    )) as Error;
+    isJwtError(bodyTimeout).should.be.true;
+    bodyTimeout.message.should.match(/jwks fetch timed out/);
+    bodyCancelled.should.equal(true);
+
+    let abortedFetches = 0;
+    const abortController = new AbortController();
+    const aborting = createJwksResolver('https://idp-abort.test/jwks', {
+      signal: abortController.signal,
+      timeoutMs: Number.POSITIVE_INFINITY,
+      fetchFn: () => {
+        abortedFetches += 1;
+        return new Promise<Response>(() => undefined);
+      },
+    });
+    const pending = aborting({ alg: 'ES256' });
+    abortController.abort();
+    const abortError = (await rejectionOf(pending)) as Error;
+    isJwtError(abortError).should.be.true;
+    abortError.message.should.equal('jwks fetch aborted');
+    abortedFetches.should.equal(1);
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let preAbortedFetches = 0;
+    const skipped = createJwksResolver('https://idp-pre-abort.test/jwks', {
+      signal: preAborted.signal,
+      timeoutMs: Number.POSITIVE_INFINITY,
+      fetchFn: async () => {
+        preAbortedFetches += 1;
+        return new Response('{}');
+      },
+    });
+    const skippedError = (await rejectionOf(skipped({ alg: 'ES256' }))) as Error;
+    isJwtError(skippedError).should.be.true;
+    skippedError.message.should.match(/jwks fetch aborted/);
+    preAbortedFetches.should.equal(0);
+
+    const network = createJwksResolver('https://idp-network.test/jwks', {
+      timeoutMs: 100,
+      fetchFn: async () => {
+        throw new TypeError('socket closed');
+      },
+    });
+    const networkError = (await rejectionOf(network({ alg: 'ES256' }))) as Error;
+    isJwtError(networkError).should.be.true;
+    networkError.message.should.equal('jwks fetch failed: socket closed');
+
+    // Bad bounds are creation-time programmer errors; Infinity is the
+    // supported disable value for both.
+    (() => createJwksResolver('https://idp-bad.test/jwks', { timeoutMs: -1 })).should.throw(
+      /Invalid jwt timeoutMs/
+    );
+    (() => createJwksResolver('https://idp-bad.test/jwks', { maxBytes: 1.5 })).should.throw(
+      /Invalid jwt maxBytes/
+    );
+  });
+
+  it('bounds JWKS responses by content-length and streamed bytes', async () => {
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify']
+    );
+    const publicJwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+    const validJwks = JSON.stringify({ keys: [{ ...publicJwk, kid: 'bounded' }] });
+
+    // A declared length over budget rejects before the body reader is
+    // opened and cancels the source response. (Constructing the Response
+    // may prefill the first stream chunk, so at most one eager pull is
+    // possible; the early rejection never drives further reads.)
+    let pulled = 0;
+    let contentLengthCancelled = false;
+    const contentLengthBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new TextEncoder().encode(validJwks));
+        controller.close();
+      },
+      cancel() {
+        contentLengthCancelled = true;
+      },
+    });
+    const contentLengthResolver = createJwksResolver(
+      'https://idp-content-length.test/jwks',
+      {
+        maxBytes: 64,
+        fetchFn: async () =>
+          new Response(contentLengthBody, {
+            status: 200,
+            headers: { 'content-length': '9999' },
+          }),
+      }
+    );
+    const declaredError = (await rejectionOf(
+      contentLengthResolver({ alg: 'ES256' })
+    )) as Error;
+    isJwtError(declaredError).should.be.true;
+    declaredError.message.should.match(/too large/);
+    declaredError.message.should.match(/maxBytes \(64\)/);
+    pulled.should.be.at.most(1);
+    contentLengthCancelled.should.equal(true);
+
+    // Without a content-length, streaming chunks are counted and cancelled
+    // at the crossing chunk without buffering the rest.
+    let streamPulled = 0;
+    let streamCancelled = false;
+    const chunkedBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        streamPulled += 1;
+        if (streamPulled > 50) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(new Uint8Array(40).fill(0x20));
+      },
+      cancel() {
+        streamCancelled = true;
+      },
+    });
+    const streamedResolver = createJwksResolver('https://idp-stream-limit.test/jwks', {
+      maxBytes: 64,
+      fetchFn: async () => new Response(chunkedBody, { status: 200 }),
+    });
+    const streamedError = (await rejectionOf(
+      streamedResolver({ alg: 'ES256' })
+    )) as Error;
+    isJwtError(streamedError).should.be.true;
+    streamedError.message.should.match(/too large/);
+    streamCancelled.should.equal(true);
+    streamPulled.should.be.below(10);
+
+    // Infinity lifts both the body bound and the timeout; a valid document
+    // verifies normally through the resolver.
+    const unlimitedResolver = createJwksResolver('https://idp-unlimited.test/jwks', {
+      timeoutMs: Number.POSITIVE_INFINITY,
+      maxBytes: Number.POSITIVE_INFINITY,
+      fetchFn: async () => new Response(validJwks, { status: 200 }),
+    });
+    const resolved = (await unlimitedResolver({ alg: 'ES256', kid: 'bounded' })) as
+      | (JsonWebKey & { kid?: string })
+      | undefined;
+    resolved?.kid?.should.equal('bounded');
+
+    // JSON scalars are malformed JWKS documents, not unclassified TypeErrors.
+    const scalarResolver = createJwksResolver('https://idp-scalar.test/jwks', {
+      fetchFn: async () => new Response('null', { status: 200 }),
+    });
+    const scalarError = (await rejectionOf(scalarResolver({ alg: 'ES256' }))) as Error;
+    isJwtError(scalarError).should.be.true;
+    scalarError.message.should.equal('malformed jwks: missing keys');
+  });
+
+  it('forwards jwks hardening options and maps failures to 401 through jwtAuth', async () => {
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify']
+    );
+    const publicJwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+    const jwks = JSON.stringify({ keys: [{ ...publicJwk, kid: 'auth' }] });
+    const token = await signJwt({ sub: 'h' }, pair.privateKey, { alg: 'ES256' });
+    const authRequest = () =>
+      new Request('http://localhost/me', {
+        headers: { authorization: `Bearer ${token}` },
+      });
+    const buildApp = (jwksOptions: {
+      readonly url: string;
+      readonly fetchFn?: typeof fetch;
+      readonly timeoutMs?: number;
+      readonly signal?: AbortSignal;
+      readonly maxBytes?: number;
+    }) => {
+      const app = createApp();
+      use(app, jwtAuth({ jwks: jwksOptions }));
+      get(app, '/me', () => new Response('ok'));
+      return app;
+    };
+
+    // fetchFn is forwarded through the shorthand (no global stub needed).
+    let forwardedFetches = 0;
+    const okApp = buildApp({
+      url: 'https://idp-auth-forward.test/jwks',
+      fetchFn: async () => {
+        forwardedFetches += 1;
+        return new Response(jwks, { status: 200 });
+      },
+    });
+    (await handle(okApp, authRequest())).status.should.equal(200);
+    forwardedFetches.should.equal(1);
+
+    // timeoutMs applies to the JWKS fetch and becomes a 401 invalid_token.
+    const timeoutApp = buildApp({
+      url: 'https://idp-auth-timeout.test/jwks',
+      timeoutMs: 25,
+      fetchFn: () => new Promise<Response>(() => undefined),
+    });
+    const timed = await handle(timeoutApp, authRequest());
+    timed.status.should.equal(401);
+    timed.headers.get('www-authenticate')!.should.match(/error="invalid_token"/);
+
+    // maxBytes rejects an oversized document as 401.
+    const sizeApp = buildApp({
+      url: 'https://idp-auth-size.test/jwks',
+      maxBytes: 8,
+      fetchFn: async () => new Response(jwks, { status: 200 }),
+    });
+    const sized = await handle(sizeApp, authRequest());
+    sized.status.should.equal(401);
+    sized.headers.get('www-authenticate')!.should.match(/error="invalid_token"/);
+
+    // A pre-aborted caller signal skips the fetch and yields 401.
+    const aborted = new AbortController();
+    aborted.abort();
+    let skippedFetches = 0;
+    const abortApp = buildApp({
+      url: 'https://idp-auth-abort.test/jwks',
+      signal: aborted.signal,
+      fetchFn: async () => {
+        skippedFetches += 1;
+        return new Response(jwks, { status: 200 });
+      },
+    });
+    const abortedRes = await handle(abortApp, authRequest());
+    abortedRes.status.should.equal(401);
+    abortedRes.headers.get('www-authenticate')!.should.match(/error="invalid_token"/);
+    skippedFetches.should.equal(0);
+
+    // Network failures map to JwtError (401), not an unclassified 500.
+    const networkApp = buildApp({
+      url: 'https://idp-auth-network.test/jwks',
+      fetchFn: async () => {
+        throw new TypeError('dns failed');
+      },
+    });
+    const networkRes = await handle(networkApp, authRequest());
+    networkRes.status.should.equal(401);
+    networkRes.headers.get('www-authenticate')!.should.match(/error="invalid_token"/);
   });
 });
 

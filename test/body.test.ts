@@ -30,6 +30,55 @@ function makeCtx(body: BodyInit | null, headers?: Record<string, string>): Ctx {
   };
 }
 
+const DEFAULT_BODY_LIMIT = 16 * 1024 * 1024;
+
+/** Streamed POST context with the shared never-aborted signal. */
+function makeStreamCtx(
+  source: ReadableStream<Uint8Array>,
+  contentType = 'application/json'
+): Ctx {
+  return {
+    req: new Request('http://localhost/', {
+      method: 'POST',
+      body: source,
+      headers: { 'content-type': contentType },
+      // Node requires duplex for streaming bodies.
+      duplex: 'half',
+    } as RequestInit & { duplex?: 'half' }),
+    url: new URL('http://localhost/'),
+    params: {},
+    query: new URLSearchParams(),
+    state: {},
+    signal: neverSignal(),
+    route: undefined,
+    res: undefined,
+  };
+}
+
+/** Emits repeating ASCII chunks up to `total` bytes, then closes. */
+function repeatingSource(
+  total: number,
+  chunkSize: number,
+  onCancel?: () => void
+): ReadableStream<Uint8Array> {
+  const chunk = new Uint8Array(chunkSize).fill(0x61);
+  let sent = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sent >= total) {
+        controller.close();
+        return;
+      }
+      const size = Math.min(chunkSize, total - sent);
+      sent += size;
+      controller.enqueue(size === chunkSize ? chunk : chunk.subarray(0, size));
+    },
+    cancel() {
+      onCancel?.();
+    },
+  });
+}
+
 describe('readJson', () => {
   it('parses a JSON body', async () => {
     const ctx = makeCtx('{"a":1,"b":"x"}', { 'content-type': 'application/json' });
@@ -130,7 +179,7 @@ describe('body size limit', () => {
     parsed.should.deep.equal({ a: 1 });
   });
 
-  it('enforces a limit added after an unlimited read already buffered the body', async () => {
+  it('enforces a tighter limit added after an earlier read buffered the body', async () => {
     const ctx = makeCtx('{"a":1}');
     await readText(ctx);
     const error = await rejectionOf(readJson(ctx, { limit: 2 }));
@@ -145,5 +194,38 @@ describe('body size limit', () => {
     const formCtx = makeCtx('a=1&b=2', { 'content-type': 'application/x-www-form-urlencoded' });
     const formError = await rejectionOf(readForm(formCtx, { limit: 3 }));
     (formError as HttpError).status.should.equal(413);
+  });
+
+  it('defaults buffered reads to 16 MiB and cancels an oversized source', async () => {
+    let cancelled = false;
+    const ctx = makeStreamCtx(
+      repeatingSource(DEFAULT_BODY_LIMIT + 2 * 64 * 1024, 64 * 1024, () => {
+        cancelled = true;
+      })
+    );
+    const error = (await rejectionOf(readText(ctx))) as HttpError;
+    error.status.should.equal(413);
+    error.message.should.equal('Request body too large');
+    cancelled.should.equal(true);
+  });
+
+  it('applies the 16 MiB default to readForm as well', async () => {
+    let cancelled = false;
+    const ctx = makeStreamCtx(
+      repeatingSource(DEFAULT_BODY_LIMIT + 2 * 64 * 1024, 64 * 1024, () => {
+        cancelled = true;
+      }),
+      'application/x-www-form-urlencoded'
+    );
+    const error = (await rejectionOf(readForm(ctx))) as HttpError;
+    error.status.should.equal(413);
+    cancelled.should.equal(true);
+  });
+
+  it('lifts the default with Infinity on buffered reads', async () => {
+    const total = DEFAULT_BODY_LIMIT + 1;
+    const ctx = makeStreamCtx(repeatingSource(total, 64 * 1024));
+    const text = await readText(ctx, { limit: Number.POSITIVE_INFINITY });
+    text.length.should.equal(total);
   });
 });

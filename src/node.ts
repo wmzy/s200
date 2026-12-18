@@ -244,8 +244,9 @@ export async function serve(
       'serve: WebSocket upgrade is HTTP/1.1-only — cannot combine it with http2 (HTTP/2 has no upgrade event); use https without http2 for WSS'
     );
   }
+  const scheme = options.https !== undefined ? 'https' : 'http';
   const handler = (req: IncomingMessage | Http2ServerRequest, res: ServerResponse | Http2ServerResponse) => {
-    void dispatch(app, req, res, options.light === true, options.abortOnDisconnect !== false);
+    void dispatch(app, req, res, options.light === true, options.abortOnDisconnect !== false, scheme);
   };
   // Whitelisted node constructor options — never a blind spread of a
   // foreign options object. Each field is picked explicitly (the
@@ -317,7 +318,6 @@ export async function serve(
   await once(server, 'listening');
   const address = server.address();
   const port = typeof address === 'object' && address !== null ? address.port : (options.port ?? 0);
-  const scheme = options.https !== undefined ? 'https' : 'http';
   const closeGraceMs = options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS;
   return {
     server,
@@ -385,14 +385,15 @@ async function dispatch(
   req: RequestLike,
   res: ResponseLike,
   light: boolean,
-  abortOnDisconnect: boolean
+  abortOnDisconnect: boolean,
+  scheme: 'http' | 'https'
 ): Promise<void> {
   // The disconnect signal is also the write-side cancellation channel of
   // writeResponse — omitted only under abortOnDisconnect: false.
   const controller = abortOnDisconnect ? new AbortController() : undefined;
   const signal = controller?.signal;
   try {
-    const request = toRequest(req, light, signal);
+    const request = toRequest(req, light, scheme, signal);
     // 'close' also fires after a normally finished response (keep-alive
     // socket teardown included) — only a premature close aborts and
     // finishes as aborted. The listener stays registered even under
@@ -428,7 +429,12 @@ async function dispatch(
  * regex-legal but unparseable host — `[`, a port above 65535 — falls back
  * to `localhost` instead of poisoning the request URL). */
 
-function toRequest(req: RequestLike, light: boolean, signal?: AbortSignal): Request {
+function toRequest(
+  req: RequestLike,
+  light: boolean,
+  scheme: 'http' | 'https',
+  signal?: AbortSignal
+): Request {
   // http2 compat requests expose `:authority` where http1 exposes `host`.
   const authority = (req.headers as Record<string, string | string[] | undefined>)[
     ':authority'
@@ -436,7 +442,7 @@ function toRequest(req: RequestLike, light: boolean, signal?: AbortSignal): Requ
   const candidate =
     req.headers.host ?? (typeof authority === 'string' ? authority : undefined);
   const host = safeAuthority(candidate);
-  const url = `http://${host}${req.url ?? '/'}`;
+  const url = `${scheme}://${host}${req.url ?? '/'}`;
   const method = req.method ?? 'GET';
   // GET/HEAD must stay bodyless — the platform rejects a request body
   // there. Both server kinds hand out node Readables for the request, so

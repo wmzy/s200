@@ -118,13 +118,14 @@ const type = want.type(['application/json', 'text/html']) ?? 'application/json';
 ```ts
 import { streamForm } from 's200/multipart';
 await streamForm(ctx, (part) => { /* part.name, part.data, … */ });
-// streamForm(ctx, onPart, options?) —— options.limit 限制全体字节预算；
+// streamForm(ctx, onPart, options?) —— options.limit 限制全体字节预算
+// （默认 16 MiB；Infinity 解除）；
 // maxParts（默认 256）与 maxPartSize（默认 8 MiB）约束表单
 ```
 
 `FormPart`：`{ name: string; filename?: string; contentType?: string; data: Uint8Array }` —— 二进制安全、字节精确。
 
-内存按 part 而非按体受限：一个 part 的字节累积到其定界符到达，另加跨块边界的扫描窗口。part 的头块上限 16 KiB、传输填充上限 256 字节；越过任一即判为畸形。累积本身也在流中受限：`maxPartSize`（默认 8 MiB）在超限 part 的字节仍在到达途中时即以 `413` `HttpError` 拒绝（该 part 永远不会被完整缓冲），`maxParts`（默认 256）在违规 part 的头部处以 `413` 拒绝无尽小 part 的表单 —— 两者都会取消平台体。`Number.POSITIVE_INFINITY` 可解除任一上限。`limit` 预算在字节到达途中以 `413` 拒绝超限上传；已中止的 `ctx.signal` 浮现为 `AbortError`；对已流式化体的二次读取以 `409` 拒绝。
+内存按 part 而非按体受限：一个 part 的字节累积到其定界符到达，另加跨块边界的扫描窗口。part 的头块上限 16 KiB、传输填充上限 256 字节；越过任一即判为畸形。累积本身也在流中受限：`maxPartSize`（默认 8 MiB）在超限 part 的字节仍在到达途中时即以 `413` `HttpError` 拒绝（该 part 永远不会被完整缓冲），`maxParts`（默认 256）在违规 part 的头部处以 `413` 拒绝无尽小 part 的表单 —— 两者都会取消平台体。`Number.POSITIVE_INFINITY` 可解除任一上限。`limit` 预算（默认 16 MiB）在字节到达途中以 `413` 拒绝超限上传；已中止的 `ctx.signal` 浮现为 `AbortError`；对已流式化体的二次读取以 `409` 拒绝。
 
 ## 上传（`s200/upload`）{#upload-s200-upload}
 
@@ -140,7 +141,7 @@ const result = await uploadForm(
   // filename 是原始客户端输入 —— 拼进路径前先净化
   (file) => writeFile(join(dir, safeFilename(file.filename)), file.data),   // sink
   {
-    limit: 10 * 1024 * 1024,          // 总体预算，流式过程中强制执行
+    limit: 10 * 1024 * 1024,          // 总体预算（默认 16 MiB），流式过程中强制执行
     maxFileSize: 5 * 1024 * 1024,     // 每文件上限（413）；只管文件，且仅在 8 MiB 流式地板之上才中途强制
     maxFiles: 8,                        // 文件 part 数上限（413）
     accept: ['image/'],                 // content-type 白名单（415）
@@ -164,7 +165,7 @@ const result = await uploadForm(
 | `UploadedFile` | `{ name, filename, contentType?, size, id? }` |
 | `UploadResult` | `{ files: readonly UploadedFile[]; fields: QueryRecord }` |
 
-闸门：`accept`（415）与 `maxFiles`（413）在 part 交付时运行；`maxFileSize` 只管文件 part —— 超限文件在 sink 看到它之前即以 `413` 拒绝（消息里带上文件名与上限）：低于 8 MiB 流式地板的文件在 part 交付时拒绝，高于它的则中途拒绝（越限字节即拒、源被取消）。文本字段不受它约束：它们保留总体 `limit` 与流自身的 8 MiB 每 part 默认上限。`maxParts`（默认 256，字段也计入）以同样方式在流中拒绝无尽 part 的表单。任何拒绝与任何 sink 错误都会中止上传：解析停止、平台源取消、错误冒泡。part 是缓冲单元：文件到达 sink 时已整体在内存 —— 真正巨大的文件请直接用 `streamForm`。
+闸门：`accept`（415）与 `maxFiles`（413）在 part 交付时运行；`maxFileSize` 只管文件 part —— 超限文件在 sink 看到它之前即以 `413` 拒绝（消息里带上文件名与上限）：低于 8 MiB 流式地板的文件在 part 交付时拒绝，高于它的则中途拒绝（越限字节即拒、源被取消）。文本字段不受它约束：它们保留总体 `limit`（默认 16 MiB，`Infinity` 解除）与流自身的 8 MiB 每 part 默认上限。`maxParts`（默认 256，字段也计入）以同样方式在流中拒绝无尽 part 的表单。任何拒绝与任何 sink 错误都会中止上传：解析停止、平台源取消、错误冒泡。part 是缓冲单元：文件到达 sink 时已整体在内存 —— 真正巨大的文件请直接用 `streamForm`。
 
 内容嗅探是一条注入缝，不是一个内置功能：`sniff` 收到每个文件 part 的前 `sniffBytes` 字节（默认 512）加上 part 本身，由它的裁定决定声明的 Content-Type 是否可信 —— `false` 以 `415` 拒绝（闸门顺序 `accept` → `maxFiles` → `maxFileSize` → `sniff` → sink，白名单未命中不会到达钩子，字段 part 永不嗅探）。不内置任何魔数表 —— 经典签名只是三行谓词：
 

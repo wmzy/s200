@@ -24,6 +24,8 @@
 import type { Ctx, Middleware, State } from './types';
 
 import { extractBearer, unauthorized } from './auth';
+import { lruStore } from './bounded-collections';
+import { concatBytes } from './bytes';
 import { getCookie } from './cookies';
 import {
   b64urlDecode as decodeB64url,
@@ -35,7 +37,7 @@ import {
   type HmacKeyCache,
   utf8Bytes,
 } from './crypto-util';
-import { lruStore } from './bounded-collections';
+import { composeSignals } from './signal';
 
 /** Decoding that keeps this module's throw-site contract: any invalid
  * input (padding, out-of-alphabet char, impossible length) surfaces as
@@ -431,7 +433,7 @@ export async function verifyJwt<T = Record<string, unknown>>(
   const [headerText, payloadText, sigText] = parts;
   if (
     typeof header.alg !== 'string' ||
-    !(header.alg in ALG_INFO) ||
+    !Object.hasOwn(ALG_INFO, header.alg) ||
     (options.algorithms !== undefined && !options.algorithms.includes(header.alg as JwtAlgorithm))
   ) {
     throw jwtError(`unsupported algorithm '${String(header.alg)}'`);
@@ -470,9 +472,13 @@ export async function verifyJwt<T = Record<string, unknown>>(
   }
   let payload: T & RegisteredClaims;
   try {
-    payload = JSON.parse(
+    const parsed: unknown = JSON.parse(
       decoder.decode(b64urlDecode(payloadText ?? ''))
     );
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('payload is not an object');
+    }
+    payload = parsed as T & RegisteredClaims;
   } catch {
     throw jwtError('malformed token payload');
   }
@@ -512,6 +518,16 @@ export type JwksOptions = {
   readonly ttlMs?: number;
   /** Fetch implementation; default the global fetch. */
   readonly fetchFn?: typeof fetch;
+  /** Timeout in ms for the whole fetch (headers and body); default 10 s.
+   * `Number.POSITIVE_INFINITY` disables the timeout. */
+  readonly timeoutMs?: number;
+  /** Caller abort signal composed with the per-fetch timeout; aborting it
+   * fails the fetch with a `JwtError`. */
+  readonly signal?: AbortSignal;
+  /** Maximum JWKS response body bytes; default 1 MiB. The declared
+   * `content-length` is checked early and the decoded body is counted as
+   * it streams; `Number.POSITIVE_INFINITY` lifts the limit. */
+  readonly maxBytes?: number;
   /**
    * Document cache. The default is an in-process LRU bounded at 50 URLs;
    * injecting a store bypasses the default cache entirely. Entries keep
@@ -552,6 +568,119 @@ const defaultJwksStore: JwksStore = lruStore(JWKS_CACHE_LIMIT);
  * the document then refreshes on its own sooner. */
 const JWKS_FORCED_REFETCH_COOLDOWN_MS = 30_000;
 
+/** Default whole-fetch timeout for JWKS documents: a stalled IdP cannot
+ * pin verification requests indefinitely. */
+const DEFAULT_JWKS_TIMEOUT_MS = 10_000;
+/** Default JWKS response-body bound: key sets are tiny; 1 MiB leaves
+ * generous room for multi-key rotations without letting an endpoint
+ * stream an unbounded document into memory. */
+const DEFAULT_JWKS_MAX_BYTES = 1024 * 1024;
+
+/** Cancels a response body without letting a platform cancel rejection
+ * escape as an unhandled rejection. */
+function discardBody(res: Response): void {
+  void res.body?.cancel().catch(() => undefined);
+}
+
+/** Races a promise against a signal so timeouts and caller aborts settle
+ * even when an injected fetch/stream ignores the signal it was handed. */
+function raceSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined
+): Promise<T> {
+  if (signal === undefined) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(
+      signal.reason ?? new DOMException('Aborted', 'AbortError')
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
+/** Maps every fetch/read failure onto the JwtError contract: timeout,
+ * caller abort, oversized/non-JSON responses and network errors are all
+ * JwtErrors, with already-classified failures passed through. */
+function jwksFetchError(
+  error: unknown,
+  timeoutSignal: AbortSignal | undefined,
+  timeoutMs: number,
+  externalSignal: AbortSignal | undefined
+): Error {
+  if (isJwtError(error)) return error as Error;
+  if (externalSignal?.aborted) return jwtError('jwks fetch aborted');
+  if (timeoutSignal?.aborted) {
+    return jwtError(`jwks fetch timed out after ${timeoutMs} ms`);
+  }
+  const detail =
+    error instanceof Error && error.message !== ''
+      ? error.message
+      : String(error);
+  return jwtError(`jwks fetch failed: ${detail}`);
+}
+
+/** Reads a JWKS response body under both the byte budget and the
+ * fetch signal: `content-length` is rejected before reading, and streamed
+ * chunks are counted as they arrive so an unannounced oversized body is
+ * cancelled mid-flight. */
+async function readJwksBody(
+  res: Response,
+  maxBytes: number,
+  signal: AbortSignal | undefined
+): Promise<unknown> {
+  const contentLength = res.headers.get('content-length');
+  if (maxBytes !== Number.POSITIVE_INFINITY && contentLength !== null) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      discardBody(res);
+      throw jwtError(`jwks response too large: exceeds maxBytes (${maxBytes})`);
+    }
+  }
+  const body = res.body;
+  if (body === null) {
+    throw jwtError('malformed jwks: response is not JSON');
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await raceSignal(reader.read(), signal);
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        throw jwtError(`jwks response too large: exceeds maxBytes (${maxBytes})`);
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    // Oversized, aborted and failed reads all release the response body.
+    void reader.cancel().catch(() => undefined);
+    throw error;
+  }
+  const text = decoder.decode(concatBytes(chunks, size));
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw jwtError('malformed jwks: response is not JSON');
+  }
+}
+
 /**
  * Builds a {@link KeyResolver} over a JWKS endpoint: fetches the key set,
  * caches it for `ttlMs`, and picks by `kid` (first key when the token
@@ -572,6 +701,24 @@ export function createJwksResolver(
 ): KeyResolver {
   const ttl = options.ttlMs ?? 300_000;
   const cooldown = Math.max(0, Math.min(ttl, JWKS_FORCED_REFETCH_COOLDOWN_MS));
+  const timeoutMs = options.timeoutMs ?? DEFAULT_JWKS_TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? DEFAULT_JWKS_MAX_BYTES;
+  if (
+    timeoutMs !== Number.POSITIVE_INFINITY &&
+    (!Number.isFinite(timeoutMs) || timeoutMs < 0)
+  ) {
+    throw new Error(
+      `Invalid jwt timeoutMs ${String(timeoutMs)}: must be a non-negative number or Infinity`
+    );
+  }
+  if (
+    maxBytes !== Number.POSITIVE_INFINITY &&
+    (!Number.isSafeInteger(maxBytes) || maxBytes < 0)
+  ) {
+    throw new Error(
+      `Invalid jwt maxBytes ${String(maxBytes)}: must be a non-negative integer or Infinity`
+    );
+  }
   const fetchFn = options.fetchFn ?? globalThis.fetch;
   const store = options.store ?? defaultJwksStore;
   const clock = options.now ?? Date.now;
@@ -579,23 +726,44 @@ export function createJwksResolver(
   let lastForcedRefetch = Number.NEGATIVE_INFINITY;
   const fetchKeys = async (): Promise<JwksEntry> => {
     const fetchedAt = clock();
-    const res = await fetchFn(url);
-    if (!res.ok) {
-      throw jwtError(`jwks fetch failed: HTTP ${res.status}`);
-    }
-    let body: { keys?: JwkWithKid[] };
+    const timeoutSignal =
+      timeoutMs === Number.POSITIVE_INFINITY
+        ? undefined
+        : AbortSignal.timeout(timeoutMs);
+    const signal =
+      options.signal === undefined
+        ? timeoutSignal
+        : timeoutSignal === undefined
+          ? options.signal
+          : composeSignals(options.signal, timeoutSignal);
     try {
-      body = (await res.json()) as { keys?: JwkWithKid[] };
-    } catch {
-      // A 2xx with a non-JSON body is the same malformed-jwks failure as
-      // a missing `keys` array — the JwtError contract must not leak the
-      // platform's SyntaxError as an unclassified 500.
-      throw jwtError('malformed jwks: response is not JSON');
+      if (signal?.aborted === true) {
+        throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+      }
+      const res = await raceSignal(
+        fetchFn(url, signal === undefined ? undefined : { signal }),
+        signal
+      );
+      if (!res.ok) {
+        discardBody(res);
+        throw jwtError(`jwks fetch failed: HTTP ${res.status}`);
+      }
+      const body = await readJwksBody(res, maxBytes, signal);
+      if (
+        typeof body !== 'object' ||
+        body === null ||
+        !Array.isArray((body as { keys?: unknown }).keys) ||
+        (body as { keys: unknown[] }).keys.length === 0
+      ) {
+        throw jwtError('malformed jwks: missing keys');
+      }
+      return {
+        exp: fetchedAt + ttl,
+        keys: (body as { keys: JwkWithKid[] }).keys,
+      };
+    } catch (error) {
+      throw jwksFetchError(error, timeoutSignal, timeoutMs, options.signal);
     }
-    if (!Array.isArray(body.keys) || body.keys.length === 0) {
-      throw jwtError('malformed jwks: missing keys');
-    }
-    return { exp: fetchedAt + ttl, keys: body.keys };
   };
   const fetchDocument = async (): Promise<JwksEntry> => {
     const entry = await fetchKeys();
@@ -656,6 +824,10 @@ export type JwtAuthOptions = {
   readonly jwks?: string | {
     readonly url: string;
     readonly ttlMs?: number;
+    readonly fetchFn?: typeof fetch;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+    readonly maxBytes?: number;
     readonly store?: JwksStore;
     readonly now?: () => number;
   };
@@ -700,9 +872,10 @@ export type JwtAuthOptions = {
 /** Splits-tolerant header parse — the single implementation `verifyJwt`
  * and the resolver path (`parseHeaderOf`) share: a token without three
  * non-empty segments throws `malformed token`, a header segment that
- * fails base64url decoding or JSON parsing `malformed token header`, in
- * that order. `alg`/`kid` stay exactly as the token carried them —
- * verifyJwt's unsupported-algorithm message quotes the raw value. */
+ * fails base64url decoding or JSON parsing, or decodes to anything other
+ * than a JSON object, `malformed token header`, in that order. `alg`/`kid`
+ * stay exactly as the token carried them — verifyJwt's
+ * unsupported-algorithm message quotes the raw value. */
 function headerFromParts(
   parts: readonly string[]
 ): { alg?: unknown; kid?: unknown } {
@@ -710,9 +883,13 @@ function headerFromParts(
     throw jwtError('malformed token');
   }
   try {
-    return JSON.parse(
+    const parsed: unknown = JSON.parse(
       decoder.decode(b64urlDecode(parts[0] ?? ''))
-    ) as { alg?: unknown; kid?: unknown };
+    );
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('header is not an object');
+    }
+    return parsed as { alg?: unknown; kid?: unknown };
   } catch {
     throw jwtError('malformed token header');
   }
@@ -777,6 +954,10 @@ export function jwtAuth(options: JwtAuthOptions): Middleware<State> {
             ? { now: options.now }
             : {
                 ttlMs: options.jwks.ttlMs,
+                fetchFn: options.jwks.fetchFn,
+                timeoutMs: options.jwks.timeoutMs,
+                signal: options.jwks.signal,
+                maxBytes: options.jwks.maxBytes,
                 store: options.jwks.store,
                 now: options.jwks.now ?? options.now,
               }

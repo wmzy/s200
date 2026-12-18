@@ -30,7 +30,7 @@ await server.close();
 | Field | Meaning |
 | --- | --- |
 | `server` | The raw `NodeServerKind` (`HttpServer \| HttpsServer \| Http2SecureServer`) — the graceful-drain surface for `s200/lifecycle` |
-| `url` | `http://host:port` |
+| `url` | `http://127.0.0.1:port`; `https://127.0.0.1:port` when `https` is configured |
 | `port` | Bound port |
 | `close()` | Graceful by default: stops accepting, drains in-flight within `closeGraceMs` (see below), then resolves |
 

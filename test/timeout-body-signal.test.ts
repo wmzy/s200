@@ -143,9 +143,9 @@ describe('timeout + body cooperative cancellation', () => {
     (await res.json()).should.deep.equal({ a: 1 });
   });
 
-  it('normal readJson without cooperative cancellation is unchanged', async function () {
-    // The default handle() path: the shared never-aborted signal, no
-    // listener wiring, platform arrayBuffer() read.
+  it('normal readJson without cooperative cancellation completes under the default budget', async function () {
+    // The default handle() path: the shared never-aborted signal and the
+    // finite 16 MiB default budget, with no per-chunk listener wiring.
     const ctx = makeCtx('{"ok":true}');
     (await readJson<{ ok: boolean }>(ctx)).should.deep.equal({ ok: true });
     // Second read served from the per-ctx cache, still no signal involved.
@@ -154,5 +154,14 @@ describe('timeout + body cooperative cancellation', () => {
     // completes normally.
     const live = makeCtx('{"ok":2}', new AbortController().signal);
     (await readJson<{ ok: number }>(live)).should.deep.equal({ ok: 2 });
+    // Explicit Infinity on a non-cooperative request keeps the platform
+    // arrayBuffer() fast path.
+    const unlimited = makeCtx('{"ok":3}');
+    (
+      await readJson<{ ok: number }>(unlimited, {
+        limit: Number.POSITIVE_INFINITY,
+      })
+    ).should.deep.equal({ ok: 3 });
+    unlimited.req.bodyUsed.should.equal(true);
   });
 });

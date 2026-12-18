@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, it } from 'vitest';
 
 import { createApp, get, post, use } from '../src/app';
 import { readJson } from '../src/body';
+import { createCsrf } from '../src/csrf';
 import {
   createFileRangeReader,
   createFileReader,
@@ -369,6 +370,31 @@ describe('node adapter (real http)', () => {
 });
 
 describe('node adapter TLS', () => {
+  const requestHttps = (
+    url: string,
+    options: { method?: string; headers?: Record<string, string> } = {}
+  ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> =>
+    new Promise((resolve, reject) => {
+      const req = https.request(
+        url,
+        {
+          method: options.method ?? 'GET',
+          headers: options.headers,
+          rejectUnauthorized: false,
+        },
+        (res) => {
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk: string) => (body += chunk));
+          res.on('end', () =>
+            resolve({ status: res.statusCode ?? 0, headers: res.headers, body })
+          );
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+
   it('serves HTTPS through the same pipeline', async () => {
     const app = createApp();
     get(app, '/hello/:name', (ctx) => json(ctx, { hello: ctx.params.name }));
@@ -389,6 +415,115 @@ describe('node adapter TLS', () => {
         }).on('error', reject);
       });
       JSON.parse(text).should.deep.equal({ hello: 'tls' });
+    } finally {
+      await tls.close();
+    }
+  });
+
+  it('exposes the https scheme and origin on ctx.url over TLS', async () => {
+    const app = createApp();
+    get(app, '/where', (ctx) =>
+      json(ctx, {
+        protocol: ctx.url.protocol,
+        origin: ctx.url.origin,
+        href: ctx.url.href,
+      })
+    );
+    const tls = await serve(app, {
+      port: 0,
+      https: {
+        key: await readFile(KEY_PATH),
+        cert: await readFile(CERT_PATH),
+      },
+    });
+    try {
+      const res = await requestHttps(`${tls.url}/where`);
+      res.status.should.equal(200);
+      JSON.parse(res.body).should.deep.equal({
+        protocol: 'https:',
+        origin: tls.url,
+        href: `${tls.url}/where`,
+      });
+    } finally {
+      await tls.close();
+    }
+  });
+
+  it('passes the same-origin CSRF check over HTTPS', async () => {
+    const app = createApp();
+    const csrf = createCsrf({ secret: 'tls-csrf', secure: true });
+    use(app, csrf.middleware);
+    get(app, '/form', async (ctx) => json(ctx, { token: await csrf.token(ctx) }));
+    post(app, '/submit', () => new Response('saved'));
+    const tls = await serve(app, {
+      port: 0,
+      https: {
+        key: await readFile(KEY_PATH),
+        cert: await readFile(CERT_PATH),
+      },
+    });
+    try {
+      const form = await requestHttps(`${tls.url}/form`);
+      form.status.should.equal(200);
+      const token = (JSON.parse(form.body) as { token: string }).token;
+      const setCookies = form.headers['set-cookie'] ?? [];
+      const cookie = setCookies
+        .map((value) => value.split(';')[0])
+        .join('; ');
+      cookie.should.contain('csrf_token=');
+      const res = await requestHttps(`${tls.url}/submit`, {
+        method: 'POST',
+        headers: {
+          origin: tls.url,
+          cookie,
+          'x-csrf-token': token,
+        },
+      });
+      res.status.should.equal(200);
+      res.body.should.equal('saved');
+    } finally {
+      await tls.close();
+    }
+  });
+
+  it('exposes the https scheme and origin on ctx.url over HTTP/2 TLS', async () => {
+    const app = createApp();
+    get(app, '/where', (ctx) =>
+      json(ctx, {
+        protocol: ctx.url.protocol,
+        origin: ctx.url.origin,
+        href: ctx.url.href,
+      })
+    );
+    const tls = await serve(app, {
+      port: 0,
+      https: {
+        key: await readFile(KEY_PATH),
+        cert: await readFile(CERT_PATH),
+        http2: true,
+      },
+    });
+    try {
+      const client = connect(tls.url, { rejectUnauthorized: false });
+      try {
+        const body = await new Promise<string>((resolve, reject) => {
+          const req = client.request({ ':path': '/where' });
+          let data = '';
+          req.on('response', () => {
+            req.on('data', (chunk: Buffer) => (data += chunk.toString()));
+            req.on('end', () => resolve(data));
+          });
+          req.on('error', reject);
+          req.end();
+        });
+        JSON.parse(body).should.deep.equal({
+          protocol: 'https:',
+          origin: tls.url,
+          href: `${tls.url}/where`,
+        });
+      } finally {
+        client.close();
+      }
     } finally {
       await tls.close();
     }

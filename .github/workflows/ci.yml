@@ -135,9 +135,12 @@ jobs:
         run: git checkout -- package.json pnpm-lock.yaml
 
   # Coverage: same suite as `test`, instrumented, with the LCOV report
-  # uploaded to Codecov. The repo is public, so uploads are tokenless
-  # (v5 handles public-repo tokenless mode); upload failures must never
-  # fail CI (fail_ci_if_error: false) — coverage is telemetry, not a gate.
+  # uploaded to Codecov. `pnpm coverage` is a gate — vitest.config.ts
+  # thresholds fail the job on a coverage drop. The repo is public, so
+  # uploads are tokenless (v5 handles public-repo tokenless mode); upload
+  # failures must never fail CI (fail_ci_if_error: false) so a Codecov
+  # outage cannot mask a green suite, but threshold failures already failed
+  # the coverage step above.
   coverage:
     runs-on: ubuntu-latest
     steps:

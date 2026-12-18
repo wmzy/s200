@@ -207,6 +207,45 @@ describe('cache', () => {
     await handle(app, new Request('http://localhost/big'));
     runs.should.equal(2);
   });
+
+  it('bounds streaming body buffering while probing the size limit', async () => {
+    let runs = 0;
+    let pulls = 0;
+    const totalChunks = 100;
+    const app = createApp();
+    use(app, cache({ sizeLimit: 10 }));
+    get(app, '/stream', () => {
+      runs += 1;
+      pulls = 0;
+      const chunk = new Uint8Array(4).fill(0x61);
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulls += 1;
+            if (pulls > totalChunks) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(chunk);
+          },
+        })
+      );
+    });
+
+    const first = await handle(app, new Request('http://localhost/stream'));
+    first.status.should.equal(200);
+    // Stopped near the limit instead of pulling the whole 400-byte stream
+    // into the cache before rejecting it.
+    pulls.should.be.below(10);
+    // The delivered response is still intact after the clone branch was
+    // cancelled.
+    (await first.text()).should.equal('a'.repeat(totalChunks * 4));
+
+    const second = await handle(app, new Request('http://localhost/stream'));
+    pulls.should.be.below(10);
+    (await second.text()).should.equal('a'.repeat(totalChunks * 4));
+    runs.should.equal(2);
+  });
 });
 
 describe('cache store injection', () => {

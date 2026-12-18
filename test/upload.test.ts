@@ -90,6 +90,42 @@ function formRequest(source: ReadableStream<Uint8Array>): Request {
   } as RequestInit & { duplex?: 'half' });
 }
 
+/** Streams one large file part whose payload is `totalBytes` of repeated
+ * ASCII chunks, followed by a proper closing boundary. */
+function largeFileSource(
+  totalBytes: number,
+  chunkSize: number
+): ReadableStream<Uint8Array> {
+  const prefix = text(
+    `--${BOUNDARY}\r\nContent-Disposition: form-data; name="big"; filename="big.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`
+  );
+  const suffix = text(`\r\n--${BOUNDARY}--\r\n`);
+  const chunk = new Uint8Array(chunkSize).fill(0x61);
+  let sent = 0;
+  let phase: 0 | 1 | 2 = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (phase === 0) {
+        phase = 1;
+        controller.enqueue(prefix);
+        return;
+      }
+      if (phase === 1 && sent < totalBytes) {
+        const size = Math.min(chunkSize, totalBytes - sent);
+        sent += size;
+        controller.enqueue(size === chunkSize ? chunk : chunk.subarray(0, size));
+        return;
+      }
+      if (phase === 1) {
+        phase = 2;
+        controller.enqueue(suffix);
+        return;
+      }
+      controller.close();
+    },
+  });
+}
+
 type LandedFile = {
   name: string;
   filename?: string;
@@ -344,6 +380,19 @@ describe('uploadForm', () => {
     (outcome.error as { status: number }).status.should.equal(413);
     (outcome.error as { message: string }).message.should.match(/part limit/);
     outcome.landed.length.should.equal(0);
+  });
+
+  it('inherits the 16 MiB total default before an oversized file part completes', async () => {
+    const limit = 16 * 1024 * 1024;
+    const outcome = await runUpload(
+      largeFileSource(limit + 64 * 1024, 64 * 1024),
+      () => 'ok',
+      { maxFileSize: 20 * 1024 * 1024 }
+    );
+    (outcome.error as { status: number }).status.should.equal(413);
+    (outcome.error as { message: string }).message.should.equal('Request body too large');
+    outcome.landed.length.should.equal(0);
+    (outcome.result === null).should.equal(true);
   });
 
   it('enforces maxParts (fields count) with a 413 mid-stream', async () => {

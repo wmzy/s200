@@ -30,7 +30,7 @@ await server.close();
 | 字段 | 含义 |
 | --- | --- |
 | `server` | 原始 `NodeServerKind`（`HttpServer \| HttpsServer \| Http2SecureServer`）—— `s200/lifecycle` 的优雅排空面 |
-| `url` | `http://host:port` |
+| `url` | `http://127.0.0.1:port`；配置 `https` 时为 `https://127.0.0.1:port` |
 | `port` | 已绑定端口 |
 | `close()` | 默认优雅：停止接受新连接，在 `closeGraceMs` 内排空在途请求后 resolve（见下） |
 

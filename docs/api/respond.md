@@ -79,7 +79,7 @@ readStream(ctx, options?): ReadableStream<Uint8Array> // never buffers; budget e
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `limit` | unlimited | Max body size in bytes; oversize bodies reject with a `413` `HttpError` mid-receive and the platform body is cancelled |
+| `limit` | `16 MiB` | Max body size in bytes; oversize bodies reject with a `413` `HttpError` mid-receive and the platform body is cancelled (`Number.POSITIVE_INFINITY` lifts the budget) |
 
 - `ctx.signal` is honored end to end: an already-aborted signal refuses before touching the stream; aborting mid-read cancels the source and rejects with an `AbortError`.
 - `readForm` replays cached bytes through a synthetic `Request` so the platform's parser sees the original content-type.
