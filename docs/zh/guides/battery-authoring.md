@@ -18,17 +18,18 @@ battery 是 s200 复用中间件的基本单元：一个位于独立包入口（
 闸门在它下方的链之前执行请求侧工作。拒绝是结构性的——抛出（或写一个响应），并且**不调用 `next()`**：处理器及其后的所有中间件都不会执行。两种拒绝风格，树中都有实例：
 
 ```ts
-// 风格 1 —— 抛出 HttpError；链内错误边界会渲染它（含 onError），
-// 得到 401 响应与默认的 { "error": message } JSON 信封 —— 而且
-// `headers` 记录会随响应携带，质询头也能一并送达（s200/auth 对
-// WWW-Authenticate 的做法）。
+// Style 1 — throw an HttpError; the in-chain error boundary renders it
+// (onError included) as a 401 with the default { "error": message }
+// envelope — and a `headers` record rides the response, so a challenge
+// header travels too (what s200/auth does for WWW-Authenticate).
 throw httpError(401, 'invalid api key', undefined, {
   'www-authenticate': 'Basic realm="api"',
 });
 
-// 风格 2 —— 就地写出拒绝，然后不调用 next() 直接返回。线上应答
-// 相同，但它绕过 onError 与错误边界 —— 留给不是错误的短路（CORS
-// 预检 204、缓存重新验证）。
+// Style 2 — write the rejection in place, then return without next().
+// Same wire answer, but it bypasses onError and the error boundary —
+// reserve it for short-circuits that are not errors (CORS preflight
+// 204s, cached revalidations).
 json(ctx, { error: 'Unauthorized' }, { status: 401 });
 ```
 
@@ -41,15 +42,15 @@ json(ctx, { error: 'Unauthorized' }, { status: 401 });
 盖章器先调用 `await next()`。当它 resolve 时，`ctx.res` **一定存在**——可能是处理器的响应、404/405 回退，或边界给出的错误响应。给头部盖章、替换响应，或者只是观察它：
 
 ```ts
-// s200/etag，精简至骨架
+// s200/etag, abridged to its skeleton
 export function etag(options: EtagOptions = {}): Middleware {
   const prefix = options.strong === true ? '' : 'W/';
   return async (ctx, next) => {
     await next();
-    const res = ctx.res; // 类型上是 Response | undefined —— 契约会填上它
-    if (res === undefined || res.body === null) return; // 无可标记
-    if (res.headers.has('etag')) return;      // 已被他人标记
-    if (res.headers.get('content-length') === null) return; // 流式 —— 跳过
+    const res = ctx.res; // Response | undefined by type — the contract fills it
+    if (res === undefined || res.body === null) return; // nothing to tag
+    if (res.headers.has('etag')) return;      // someone tagged already
+    if (res.headers.get('content-length') === null) return; // streamed — skip
     const bytes = new Uint8Array(await res.arrayBuffer());
     const tag = `${prefix}"${hex(await crypto.subtle.digest('SHA-1', bytes))}"`;
     const headers = new Headers(res.headers);
@@ -85,7 +86,7 @@ export function defineMiddleware<M extends (ctx: Ctx, next: Next) => Promise<voi
 ```ts
 import { defineMiddleware } from 's200';
 
-/** 把每个响应（包括错误响应）标记为 no-store。 */
+/** Marks every response, error responses included, as no-store. */
 export const noStore = defineMiddleware(async (ctx, next) => {
   await next();
   setHeader(ctx, 'cache-control', 'no-store');
@@ -137,8 +138,8 @@ export const myBattery = (options?: …) =>
 ```ts
 App<S, [...R, {
   readonly method: 'GET'; readonly pattern: P;
-  readonly in: ChainIn<Ms>;     // 所有闸门 _in 品牌的交集
-  readonly out: ResolveOut<O>;  // 处理器的 _out（普通 Response 为 unknown）
+  readonly in: ChainIn<Ms>;     // every gate's _in brand, intersected
+  readonly out: ResolveOut<O>;  // the handler's _out (unknown for plain Responses)
   readonly status: ResolveStatus<O>;
 }]>
 ```
@@ -151,7 +152,7 @@ App<S, [...R, {
 
 ```ts
 /**
- * API-key 闸门：拒绝密钥缺失或未知的请求。
+ * API-key gate: rejects requests whose key is missing or unknown.
  *
  * @module
  */
@@ -159,11 +160,11 @@ import { defineMiddleware, httpError } from 's200';
 import type { Ctx, Middleware } from 's200';
 
 export type RequireApiKeyOptions = {
-  /** 用于解锁该路由的密钥。 */
+  /** Keys that unlock the route. */
   readonly keys: readonly string[];
-  /** 密钥所在的头部；默认 `x-api-key`。 */
+  /** Header the key arrives in; default `x-api-key`. */
   readonly header?: string;
-  /** 吊销或策略钩子；默认：是否属于 `keys`。 */
+  /** Revocation or policy hook; default: membership in `keys`. */
   readonly verify?: (key: string, ctx: Ctx) => boolean | Promise<boolean>;
 };
 
@@ -173,8 +174,8 @@ export function requireApiKey(options: RequireApiKeyOptions): Middleware {
   return defineMiddleware(async (ctx, next) => {
     const key = ctx.req.headers.get(header);
     if (key === null || !(await verify(key, ctx))) {
-      // 由链内错误边界渲染 —— 回程依然看得到
-      // 这个 401：CORS 给它盖章，logger 记录它。
+      // Rendered by the in-chain error boundary — the unwind still sees
+      // the 401: CORS stamps it, the logger logs it.
       throw httpError(401, 'invalid api key');
     }
     return next();
@@ -195,7 +196,7 @@ const app = get(createApp(), '/me', (ctx) =>
 );
 
 const me = await (await createClient(app).get('/me')).json();
-//    ^? unknown —— body 是真实的，其形状未被证明
+//    ^? unknown — the body is real, its shape unproven
 ```
 
 **之后**——闸门进链，`json` 负责响应：
@@ -235,8 +236,8 @@ const app = post(
 );
 
 createClient(app).post('/users', { body: { name: 'ada' } });
-//                                             ^ 有类型 —— 而且必填：
-// 省略 init.body，这个调用将无法通过编译
+//                                             ^ typed — and required:
+// omit init.body and the call no longer compiles
 ```
 
 ### 为你自己的闸门打品牌

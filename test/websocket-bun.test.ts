@@ -2,7 +2,7 @@ import type { BunUpgrader, BunWs } from '../src/websocket-bun';
 
 import { describe, it } from 'vitest';
 
-import { createApp } from '../src/app';
+import { createApp, use } from '../src/app';
 import { upgradeWebSocket } from '../src/websocket';
 import { createBunWebSocketBridge } from '../src/websocket-bun';
 
@@ -95,5 +95,165 @@ describe('bun websocket bridge (unit)', () => {
     errors.should.have.length(1);
     errors[0]!.message.should.equal('mid-dispatch');
     ws.closes.should.deep.equal([[1011, 'handler error']]);
+  });
+});
+
+describe('bun websocket bridge (transport + lifecycle)', () => {
+  it('falls through for unmatched routes and answers middleware denials as HTTP', async () => {
+    const app = createApp();
+    upgradeWebSocket(
+      app,
+      '/gated',
+      (ctx) => {
+        ctx.res = new Response('no token', { status: 401 });
+      },
+      () => undefined
+    );
+    const bridge = createBunWebSocketBridge(app);
+    const ws = createFakeWs();
+    (await bridge.upgrade(handshake('/elsewhere'), upgraderFor(ws))).should.equal(false);
+    const denied = await bridge.upgrade(handshake('/gated'), upgraderFor(ws));
+    (denied instanceof Response).should.be.true;
+    if (denied instanceof Response) {
+      denied.status.should.equal(401);
+      (await denied.text()).should.equal('no token');
+    }
+  });
+
+  it('negotiates subprotocols in the upgrade headers and carries state to the handler', async () => {
+    const app = createApp();
+    use(app, async (ctx, next) => {
+      ctx.state.user = 'alice';
+      await next();
+    });
+    let seen = '';
+    upgradeWebSocket(
+      app,
+      '/proto',
+      async (ctx, next) => {
+        ctx.state.route = 'yes';
+        await next();
+      },
+      (socket, ctx) => {
+        seen = `${String(ctx.state.user)}/${String(ctx.state.route)}`;
+        socket.send(socket.protocol ?? 'none');
+      },
+      { protocols: ['chat'] }
+    );
+    const ws = createFakeWs();
+    const upgradeCalls: { headers?: Record<string, string> }[] = [];
+    const bridge = createBunWebSocketBridge(app);
+    const accepted = await bridge.upgrade(
+      new Request('http://bun/proto', {
+        headers: { upgrade: 'websocket', 'sec-websocket-protocol': 'chat' },
+      }),
+      {
+        upgrade: (_request, options) => {
+          upgradeCalls.push(options?.headers === undefined ? {} : { headers: options.headers });
+          ws.data = options?.data;
+          return true;
+        },
+      }
+    );
+    accepted.should.equal(true);
+    upgradeCalls.should.deep.equal([{ headers: { 'sec-websocket-protocol': 'chat' } }]);
+    bridge.websocket.open?.(ws);
+    await tick();
+    seen.should.equal('alice/yes');
+    ws.sent.should.deep.equal(['chat']);
+  });
+
+  it('delegates send, ping, close, and bufferedAmount through the Bun socket', async () => {
+    const app = createApp();
+    let socketRef: import('../src/websocket').WsSocket | undefined;
+    upgradeWebSocket(
+      app,
+      '/ops',
+      (socket) => {
+        socketRef = socket;
+      },
+      undefined
+    );
+    const ws = createFakeWs();
+    const pings: (string | Uint8Array | undefined)[] = [];
+    const opsWs = {
+      ...ws,
+      ping: (data?: string | Uint8Array) => {
+        pings.push(data);
+      },
+      getBufferedAmount: () => 17,
+    } as RecordingWs;
+    const bridge = createBunWebSocketBridge(app);
+    (await bridge.upgrade(handshake('/ops'), upgraderFor(opsWs))).should.equal(true);
+    bridge.websocket.open?.(opsWs);
+    await tick();
+    const socket = socketRef!;
+    socket.send('text');
+    const raw = new Uint8Array([1, 2, 3]);
+    socket.send(raw.buffer as ArrayBuffer);
+    socket.ping('beat');
+    socket.ping();
+    socket.bufferedAmount.should.equal(17);
+    socket.close();
+    socket.close(4001, 'bye');
+    ws.sent[0]!.should.equal('text');
+    const binary = opsWs.sent[1];
+    (binary instanceof Uint8Array).should.be.true;
+    if (binary instanceof Uint8Array) {
+      binary.should.deep.equal(raw);
+    }
+    pings.should.deep.equal(['beat', undefined]);
+    opsWs.closes.should.deep.equal([
+      [1000, ''],
+      [4001, 'bye'],
+    ]);
+  });
+
+  it('delivers close/pong events, drops listeners after close, and ignores unknown sockets', async () => {
+    const app = createApp();
+    let socketRef: import('../src/websocket').WsSocket | undefined;
+    upgradeWebSocket(
+      app,
+      '/life',
+      (socket) => {
+        socketRef = socket;
+        socket.onMessage((data) => {
+          socket.send(`echo:${String(data)}`);
+        });
+        socket.onClose((code, reason) => {
+          socket.send(`closed:${code}:${reason}`);
+        });
+        socket.onPong(() => {
+          socket.send('pong');
+        });
+        socket.onError(() => {
+          socket.send('error');
+        });
+      },
+      undefined
+    );
+    const bridge = createBunWebSocketBridge(app);
+    // Opening a socket without an upgrade payload is ignored.
+    bridge.websocket.open?.(createFakeWs());
+
+    const ws = createFakeWs();
+    (await bridge.upgrade(handshake('/life'), upgraderFor(ws))).should.equal(true);
+    bridge.websocket.open?.(ws);
+    await tick();
+
+    const unknown = createFakeWs();
+    bridge.websocket.message?.(unknown, 'ignored');
+    bridge.websocket.close?.(unknown, 1000, '');
+    bridge.websocket.pong?.(unknown);
+
+    bridge.websocket.pong?.(ws);
+    bridge.websocket.message?.(ws, 'hi');
+    await tick();
+    bridge.websocket.close?.(ws, 1001, 'going');
+    bridge.websocket.message?.(ws, 'after close');
+    bridge.websocket.close?.(ws, 1001, 'again');
+    socketRef?.send('late');
+    await tick();
+    ws.sent.should.deep.equal(['pong', 'echo:hi', 'closed:1001:going', 'late']);
   });
 });

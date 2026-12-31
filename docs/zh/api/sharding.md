@@ -16,7 +16,7 @@ const specs = shardSpecs(app, [
   { id: 'main', prefix: '/' },
 ]);
 const adminApp = shardApp(app, { id: 'admin', prefix: '/admin' });
-const serving = matchShard(specs, '/api/users');   // 最长前缀分发
+const serving = matchShard(specs, '/api/users');   // longest-prefix dispatch
 ```
 
 | 函数 | 含义 |
@@ -82,9 +82,9 @@ await supervisor.stop();
 ```ts
 import { createUnitMetrics, unitMetricsEndpoint } from 's200/unit-metrics';
 const m = createUnitMetrics({ maxConcurrency: 64 });
-use(app, m.middleware);                       // 尽早注册 —— 在路由之前
-get(app, '/metrics', unitMetricsEndpoint(m)); // JSON（默认）
-get(app, '/metrics', unitMetricsEndpoint(m, { format: 'prometheus' })); // Prometheus 文本 0.0.4
+use(app, m.middleware);                       // register early — before routes
+get(app, '/metrics', unitMetricsEndpoint(m)); // JSON (default)
+get(app, '/metrics', unitMetricsEndpoint(m, { format: 'prometheus' })); // Prometheus text 0.0.4
 ```
 
 `createUnitMetrics(options?)` → `{ middleware, snapshot(): UnitMetrics, reset(): void }`。尽早注册 `middleware`，使每个请求 —— 已处理的、404、错误的 —— 在进入与退出时都被计数；出错的请求仍计为*已完成*。`UnitMetricsOptions`：`{ maxConcurrency?（*分发器*宣告的并发 —— 塑造 `queueDepth`）, warmAfter?（默认 1） }`。

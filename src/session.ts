@@ -150,12 +150,19 @@ function memoryStore(now: () => number): SessionStore & { close(): void } {
         entries.delete(id);
         return undefined;
       }
-      return entry.data;
+      // Deep-copy out: nested objects/arrays must not alias store internals
+      // (JSON-backed stores parse a fresh tree per read; the in-process
+      // default has to match that contract).
+      return structuredClone(entry.data);
     },
     set(id, data, ttlSeconds) {
-      // Copy in: post-response mutations of the session must not leak
-      // into the store without a persist.
-      entries.set(id, { data: { ...data }, expiresAt: now() + ttlSeconds * 1000 });
+      // Deep-copy in: post-response mutations of the session must not leak
+      // into the store without a persist, and nested values are covered too
+      // — JSON-backed stores serialize immediately, this default mirrors it.
+      entries.set(id, {
+        data: structuredClone(data),
+        expiresAt: now() + ttlSeconds * 1000,
+      });
       if (sweeper === undefined) {
         sweeper = setInterval(() => {
           const t = now();
@@ -237,7 +244,9 @@ export function createSession(options: SessionOptions): {
         id = undefined;
       } else {
         // Copy on restore so handler mutations can't alias store
-        // internals; the unwind persists what actually changed.
+        // internals; the unwind persists what actually changed. The store
+        // returns fresh values (JSON-backed stores parse; the default store
+        // structuredClones), so nested objects are isolated too.
         data = { ...stored };
       }
     }

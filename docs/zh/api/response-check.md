@@ -5,9 +5,9 @@
 ```ts
 import { responseCheck } from 's200/response-check';
 
-use(app, responseCheck(app));                        // fail：不匹配 → 500
-use(app, responseCheck(app, { details: true }));     // 500 body 指名 issue 路径
-use(app, responseCheck(app, {                        // 保留响应，改为上报
+use(app, responseCheck(app));                        // fail: mismatch → 500
+use(app, responseCheck(app, { details: true }));     // 500 body names the issue paths
+use(app, responseCheck(app, {                        // keep the response, report instead
   onMismatch: 'report',
   onIssue: (issues, ctx) => log.warn('contract drift', { path: ctx.url.pathname, issues }),
 }));

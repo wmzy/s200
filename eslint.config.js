@@ -9,6 +9,10 @@ import globals from 'globals';
 export default [
   ...base,
   {
+    // Generated build artifacts and caches are not sources.
+    ignores: ['dist/**', 'coverage/**', 'docs-site/.vitepress/**'],
+  },
+  {
     files: ['**/*.{ts,tsx,cts,mts}'],
     languageOptions: {
       parserOptions: {

@@ -34,6 +34,8 @@ export type CookieOptions = {
   readonly path?: string;
   readonly secure?: boolean;
   readonly httpOnly?: boolean;
+  /** `'none'` requires `secure: true` (browsers drop SameSite=None cookies
+   * without the Secure attribute), enforced by {@link setCookie}. */
   readonly sameSite?: 'strict' | 'lax' | 'none';
   /** Chrome CHIPS — emit the `Partitioned` attribute. */
   readonly partitioned?: boolean;
@@ -78,6 +80,11 @@ export function setCookie(
 ): void {
   if (!NAME_RE.test(name)) {
     throw new Error(`Invalid cookie name '${name}': not an RFC 6265 token`);
+  }
+  if (options.sameSite === 'none' && options.secure !== true) {
+    throw new Error(
+      `Invalid cookie options for '${name}': sameSite 'none' requires secure: true (browsers reject SameSite=None without Secure)`
+    );
   }
   if (ctx.res === undefined) {
     throw new Error(

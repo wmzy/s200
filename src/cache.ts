@@ -5,10 +5,11 @@
  *
  * Safe-by-default: only `GET` responses with status 200 and a body are
  * stored; responses carrying `Set-Cookie` are never cached (a cached
- * session cookie is a session leak), requests carrying `Authorization`
- * are never served from cache, and request `Cache-Control: no-cache`
- * forces a revalidation pass. The body is cloned before storing, so the
- * response delivered to the client on the storing request is untouched.
+ * session cookie is a session leak), requests carrying `Authorization` or
+ * `Cookie` are never served from cache (or stored), and request
+ * `Cache-Control: no-cache` forces a revalidation pass. The body is cloned
+ * before storing, so the response delivered to the client on the storing
+ * request is untouched.
  *
  * @module
  */
@@ -34,6 +35,15 @@ export type CacheOptions = {
   readonly key?: (ctx: Ctx) => string;
   /** Extra skip predicate (runs before every lookup and store). */
   readonly skip?: (ctx: Ctx) => boolean;
+  /**
+   * Cache requests that carry a `Cookie` header (default false). Cookie-
+   * bearing requests are treated as private, like `Authorization`, because
+   * a personalized response that happens not to set `Set-Cookie` or `Vary`
+   * would otherwise be shared across users under the path-only key. Enable
+   * only when responses are public and independent of the cookie, or pair
+   * it with a `key` that includes the cookie identity.
+   */
+  readonly cacheCookies?: boolean;
   /**
    * Storage backend (shared counters across instances, e.g. Redis) behind
    * the same contract as `s200/rate-limit`'s store. Expiry is checked by
@@ -137,9 +147,14 @@ export function cache(options: CacheOptions = {}): Middleware {
     if (options.skip?.(ctx) === true) {
       return true;
     }
-    // Authenticated responses are private — never serve them from a
-    // shared store, and never store them either.
-    return ctx.req.headers.has('authorization');
+    // Authenticated or cookie-bearing requests are private — never serve
+    // them from a shared cache, and never store them either. A response
+    // can be personalized off a cookie without setting a new one or
+    // declaring Vary; the path-only key must not risk sharing it.
+    if (ctx.req.headers.has('authorization')) {
+      return true;
+    }
+    return options.cacheCookies !== true && ctx.req.headers.has('cookie');
   };
 
   return async (ctx, next) => {

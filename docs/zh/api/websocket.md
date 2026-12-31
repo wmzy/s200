@@ -1,6 +1,6 @@
 # WebSocket（`s200/websocket`、`s200/websocket/node`、`s200/websocket/bun`、`s200/websocket/cloudflare`）
 
-`data + functions` 形状的 WebSocket 路由：`upgradeWebSocket` 在应用上记录 `pattern → handler` 路由（普通数据），运行时适配器在连接升级时查询注册表。模式使用路由的分段语法（`:param`、末端 `*rest`）；匹配严格、先注册先得，与 HTTP 路由完全一致。升级在握手完成前先运行应用的中间件链与路由的中间件 —— 见[升级上的中间件与鉴权](#升级上的中间件与鉴权)。
+`data + functions` 形状的 WebSocket 路由：`upgradeWebSocket` 在应用上记录 `pattern → handler` 路由（普通数据），运行时适配器在连接升级时查询注册表。模式使用路由的分段语法（`:param`、末端 `*rest`）；匹配严格、先注册先得，与 HTTP 路由完全一致。升级在握手完成前先运行应用的中间件链与路由的中间件 —— 见[升级上的中间件与鉴权](#升级上的中间件与鉴权) —— 且每次握手都经过浏览器 Origin 校验门，默认同源（见下文「Origin 校验」）。
 
 ## 注册（`s200/websocket`）
 
@@ -16,7 +16,7 @@ upgradeWebSocket(app, '/chat/:room', (socket, ctx) => {
 
 await serve(app, { port: 3000, upgrade: createUpgradeHandler(app) });            // node
 serve(app, { port: 3000, websocket: createBunWebSocketBridge(app) });            // bun
-// workers：ws.upgrade(request) ?? createHandler(app).fetch(…) —— 见下文
+// workers: ws.upgrade(request) ?? createHandler(app).fetch(…) — see below
 ```
 
 | 函数 | 含义 |
@@ -32,9 +32,19 @@ serve(app, { port: 3000, websocket: createBunWebSocketBridge(app) });           
 
 `upgradeWebSocket` 镜像 HTTP 注册器的 variadic 形状：模式与末端 handler 之间的每个实参都是路由级中间件；旧的四参形式（无中间件的 `handler, options?`）继续有效。
 
-`WebSocketRoute`：`{ pattern, segments, middlewares, handler, protocols?, perMessageDeflate? }` —— 一条注册表项。注册表挂在应用之外（应用旁的 `WeakMap`），因此核心 `App` 形状保持纯 HTTP，WebSocket 状态在所有非 WS 消费者中被 tree-shake 掉。`WebSocketMatch`：`{ route, params }` —— `matchWebSocket` 的返回值。
+`WebSocketRoute`：`{ pattern, segments, middlewares, handler, protocols?, perMessageDeflate?, allowedOrigins? }` —— 一条注册表项。注册表挂在应用之外（应用旁的 `WeakMap`），因此核心 `App` 形状保持纯 HTTP，WebSocket 状态在所有非 WS 消费者中被 tree-shake 掉。`WebSocketMatch`：`{ route, params }` —— `matchWebSocket` 的返回值。
 
-`WebSocketRouteOptions`：`{ protocols?: readonly string[]; perMessageDeflate?: boolean }` —— 子协议按服务端偏好序（客户端提供的第一个匹配者胜出）；permessage-deflate（RFC 7692）双向 no-context-takeover 协商（node 适配器实现；bun 桥把压缩交给 Bun 原生协商；Workers 不协商压缩，cloudflare 桥忽略该开关）。
+`WebSocketRouteOptions`：`{ protocols?: readonly string[]; perMessageDeflate?: boolean; allowedOrigins?: WebSocketOriginPolicy }` —— 子协议按服务端偏好序（客户端提供的第一个匹配者胜出）；permessage-deflate（RFC 7692）双向 no-context-takeover 协商（node 适配器实现；bun 桥把压缩交给 Bun 原生协商；Workers 不协商压缩，cloudflare 桥忽略该开关）；`allowedOrigins` 是浏览器 Origin 校验门（见下节）。`WebSocketOriginPolicy` 即 `readonly string[] | ((origin: string | null, ctx: Ctx) => boolean)`。
+
+## Origin 校验
+
+浏览器在 WebSocket 握手上发送 `Origin` 且不对它应用 CORS，所以没有服务端检查时，带鉴权的 socket 可被跨站访问（跨站 WebSocket 劫持）。每次升级都经过 `allowedOrigins`：
+
+- **默认 —— 同源**：`Origin` 存在时必须等于 `ctx.url.origin`；没有 `Origin` 的请求（非浏览器客户端）放行。
+- **白名单**（`readonly string[]`）：精确匹配的 origin 放行；没有 `Origin` 的请求仍放行。
+- **谓词**（`(origin, ctx) => boolean`）：自行裁决每个请求，头缺失时收到 `null`，因此也可以拒绝非浏览器客户端。
+
+校验门运行在**应用中间件链之后** —— 因此在 TLS 终止代理之后 `s200/trust-proxy` 已修正 `ctx.url` —— 且在**路由自己的中间件之前**。拒绝时通过应用错误边界抛出 `httpError(403, 'Forbidden')`（默认应答 `403 {"error":"Forbidden"}`，可用 `onError` 定制）。隐式批准路径同样覆盖：不调用 `next()` 就结束的应用中间件不会进入路由链，因此 `resolveUpgrade` 在批准升级前应用同一策略。
 
 `WsSocket` —— 一连接的服务端，纯函数属性（无事件发射器对象、无类）：
 
@@ -61,8 +71,8 @@ WebSocket 升级在握手完成之前，先运行应用的中间件链（与 HTT
 import { httpError, use } from 's200';
 import { upgradeWebSocket } from 's200/websocket';
 
-// 应用级：门控此应用上的每次升级（不限作用域时 HTTP 请求同样经过）——
-// 缺少 token 的握手以 401 拒绝。
+// App-level: gates every upgrade on the app (HTTP requests too, if you
+// don't scope it) — a missing token rejects the handshake with 401.
 use(app, async (ctx, next) => {
   const user = await verifyToken(ctx.req.headers.get('authorization'));
   if (user === null) {
@@ -73,7 +83,7 @@ use(app, async (ctx, next) => {
   await next();
 });
 
-// 路由级：与 HTTP 注册器相同的形状。
+// Route-level: same shape as the HTTP registrars.
 upgradeWebSocket(
   app,
   '/ws/room/:id',
@@ -91,13 +101,14 @@ upgradeWebSocket(
 
 精确语义，与 HTTP 分发一致：
 
-- **顺序** —— 先应用中间件（含 `use(app, '/ws', …)` 前缀作用域组 —— 作用域检查用 `ctx.url.pathname`），后路由中间件，按注册序；回卷反向，与 HTTP 链完全相同。
+- **顺序** —— 先应用中间件（含 `use(app, '/ws', …)` 前缀作用域组 —— 作用域检查用 `ctx.url.pathname`），再经过 Origin 校验门与路由中间件，按注册序；回卷反向，与 HTTP 链完全相同。Origin 校验门位于应用链之后，因此（应用级注册的）`trustProxy` 能在比较 origin 之前先改写 `ctx.url`。
+- **Origin 拒绝** —— 跨源 `Origin` 以 `403` `HttpError` 在错误边界处被校验门拒绝；由于隐式批准路径会在 `resolveUpgrade` 中重新应用策略，即使应用中间件跳过 `next()`，该校验依然成立。
 - **拒绝** —— 任何中间件写 `ctx.res`、返回 `Response` 或抛错都会拒绝升级；客户端收到该 HTTP 响应（抛出的 `HttpError` 映射为它的状态码与 `{ error }` 信封，其他错误走应用的 `onError`/`logError` 策略 —— 自定义 `onError` 保持沉默时回落默认映射，因为升级没有可用的 fallback body）。ctx 上挂起的 `setHeader`/`setHeaders` 条目会附在拒绝响应上。
 - **批准** —— 链正常结束且 `ctx.res` 仍为 `undefined` 时升级继续：socket 即响应。中间件在回卷侧看到 `res: undefined`，且所有 `ctx.state` 修改都随 handler 的 ctx 一并传递（同一个 ctx 对象 —— `resolveUpgrade` 把它交还给适配器）。既不作答也不调 `next()` 的中间件隐式批准 —— 要么调 `next()` 要么作答，没有第三条分支。
 - **handler 本身在批准之后运行**，位于链外：它抛出的错误不再经过中间件（走 `socket.onError` + 以 1011 关闭的既有行为）。
 - **消息回调在分发中途抛错时，三个适配器一律同等遏制** —— node、bun、workerd 都将其扇出到 `socket.onError` 并以 1011 `'handler error'` 关闭，而不是让错误逃逸进运行时的事件分发；排在抛错回调之后的回调不再执行。
 
-`resolveUpgrade(app, route, request, url, params)` 是所有适配器共用的判定帮助函数 —— `WsUpgradeDecision` 为 `{ ok: true; ctx: Ctx }` 或 `{ ok: false; response: Response }`。它面向适配器作者；应用通过 `serve` + `createUpgradeHandler` / `createBunWebSocketBridge` / `createCloudflareWebSocketBridge` 获得相同行为。连接阶段的帮助函数同理：`negotiateProtocol` 执行共用的子协议规则，`createWsSession` + `createWsSocket` + `runWsHandler` 构建各运行时的 socket —— 适配器只需提供自己的传输闭包（node 的 RFC 6455 帧封装、bun 的 `ArrayBuffer`→视图转换、workerd 的可选 `ping`/`bufferedAmount`）。
+`resolveUpgrade(app, route, request, url, params)` 是所有适配器共用的判定帮助函数 —— `WsUpgradeDecision` 为 `{ ok: true; ctx: Ctx }` 或 `{ ok: false; response: Response }`。它在隐式批准路径上执行路由的 Origin 策略，并把中间件/错误结果转换为拒绝响应。它面向适配器作者；应用通过 `serve` + `createUpgradeHandler` / `createBunWebSocketBridge` / `createCloudflareWebSocketBridge` 获得相同行为。连接阶段的帮助函数同理：`negotiateProtocol` 执行共用的子协议规则，`createWsSession` + `createWsSocket` + `runWsHandler` 构建各运行时的 socket —— 适配器只需提供自己的传输闭包（node 的 RFC 6455 帧封装、bun 的 `ArrayBuffer`→视图转换、workerd 的可选 `ping`/`bufferedAmount`）。
 
 ## Node（`s200/websocket/node`）
 
@@ -106,7 +117,7 @@ upgradeWebSocket(
 ```ts
 import { createUpgradeHandler } from 's200/websocket/node';
 const server = await serve(app, { port: 3000, upgrade: createUpgradeHandler(app) });
-// 明文 ws:// —— 或与 https 配对得 wss://（仅 http2: true 排除）
+// plain ws:// — or wss:// by pairing upgrade with https (only http2: true excludes it)
 ```
 
 | 函数 | 含义 |

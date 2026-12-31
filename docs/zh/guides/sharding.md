@@ -35,18 +35,18 @@ import { policy, shardSpecs, shardApp, type ShardGroup } from 's200/shard';
 
 const app = createApp();
 get(app, '/catalog/*', catalogHandler);
-get(app, '/reports/*', reportHandler);        // 重负载：独立单元
+get(app, '/reports/*', reportHandler);        // heavy: its own unit
 get(app, '/health', healthHandler);
 
-// 路由级策略——存放在 app 之外（WeakMap），像 s200/meta 一样可 tree-shaking
+// Route-level policy — stored off-app (WeakMap), tree-shakable like s200/meta
 policy(app, 'GET', '/reports/*', { timeoutMs: 300_000, memoryMb: 512, streaming: true });
 
 const groups: readonly ShardGroup[] = [
   { id: 'reports', prefix: '/reports', entry: './reports-shard.ts' },
-  { id: 'main', prefix: '/' },                // '/' 是兜底前缀
+  { id: 'main', prefix: '/' },                // '/' is the catch-all
 ];
 
-const specs = shardSpecs(app, groups);        // 可序列化，JSON 就绪
+const specs = shardSpecs(app, groups);        // serializable, JSON-ready
 ```
 
 `ShardSpec` 是纯数据：id、prefix、路由表条目（method/pattern/params）、合并后的策略（组基线 + 首见路由覆盖；`maxConcurrency` 只放宽），以及供 thread/process 执行的可选 `entry` 模块。`shardSpecs` 遇到孤儿路由会抛错——不匹配任何组（也未被任何 `policy(..., { shard })` 认领）的路由会按名称列出，绝不静默丢弃。
@@ -58,7 +58,7 @@ const specs = shardSpecs(app, groups);        // 可序列化，JSON 就绪
 ```ts
 import { nginxConf, gatewayRoutes, albRules } from 's200/gateway';
 
-nginxConf(specs);                    // upstream keepalive 三件套 + location ^~ 块
+nginxConf(specs);                    // upstream keepalive trio + location ^~ blocks
 gatewayRoutes(specs, { hostname: 'api.example.com' });  // Gateway API HTTPRoute YAML
 albRules(specs, { listenerArn, targetGroupArns: { reports: arn1, main: arn2 } });
 ```
@@ -74,7 +74,7 @@ import { createDispatcher } from 's200/shard-dev';
 
 const dispatch = createDispatcher(
   groups.map((group) => ({ spec: shardSpecs(app, [group])[0]!, app: shardApp(app, group) })),
-  fallbackApp,                                  // 可选：未匹配的前缀
+  fallbackApp,                                  // optional: unmatched prefixes
 );
 const res = await dispatch(new Request('http://local/reports/q4'));  // → handle(shardApp)
 ```
@@ -90,9 +90,9 @@ const supervisor = runShards([
   { spec: specs[0]!, executor: { kind: 'thread', entry: './reports-shard.ts' }, port: 31001 },
   { spec: specs[1]!, executor: { kind: 'external', address: '10.0.0.4:8080' } },
 ]);
-await supervisor.start();                      // 仅当每个单元都能服务时才返回
-await supervisor.stop();                       // 宽限期内排空，然后终止
-supervisor.units();                            // 每个单元的 state/port/restarts/lastError
+await supervisor.start();                      // returns only when every unit can serve
+await supervisor.stop();                       // drain within grace, then terminate
+supervisor.units();                            // state/port/restarts/lastError per unit
 ```
 
 - **`thread`** —— 每个分片一个 worker isolate，**惰性**生成：supervisor 预先绑定端口（闲置监听器零成本），把早到的连接挂起停放，首个流量到来时才生成 worker，然后把监听服务器*连同*停放的 socket 一起移交过去（Node ≥ 26.6，Unix；已验证的机制——被移交的监听器保留 `pauseOnConnect`，因此 worker 能恢复每一个 socket）。路由代码在首次请求时于线程内加载（`await import(entry)`）。在移交不可用的场合（更老的 node——worker 线程句柄移交是 Node ≥ 26.6 的能力），supervisor 改为把已接受的 socket 逐字节中继到 worker 的私有端口：同样的惰性生成、同样服务首次请求，supervisor 依旧从不解析 HTTP。`memoryMb` 映射为 worker 的 `resourceLimits`。

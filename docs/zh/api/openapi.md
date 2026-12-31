@@ -89,7 +89,7 @@ OpenAPI 3.1 文档直接从路由表生成 —— 无代码生成、无执行、
 
 ```ts
 import { openapiJson } from 's200/openapi';
-get(app, '/openapi.json', (ctx) => openapiJson(ctx, app));   // 提供 spec
+get(app, '/openapi.json', (ctx) => openapiJson(ctx, app));   // serve the spec
 const spec = openapiSpec(app, { title: 'Users API', version: '1.0.0' });
 ```
 
@@ -196,7 +196,7 @@ await writeFile('src/api/client.ts', generateClient(app, { name: 'createUsersCli
 ```ts
 import { createClient } from 's200/client';
 const client = createClient(app, { baseUrl: 'https://api.example' });
-const res = await client.get('/users/:id', { id: '1' });   // 带类型的参数与响应联合
+const res = await client.get('/users/:id', { id: '1' });   // typed params, typed response union
 const user = await (await client.get('/users/:id', { id: '1' })).json();
 ```
 
@@ -230,7 +230,7 @@ const client = createClient(app, { baseUrl: 'https://api.example', middleware: a
 ```ts
 const res = await client.get('/events');
 for await (const event of readSSE(res)) {
-  if (event.event === 'tick') console.log(event.data);   // 自己 JSON.parse —— data 是解码后的字符串
+  if (event.event === 'tick') console.log(event.data);   // JSON.parse it yourself — data is the decoded string
 }
 ```
 

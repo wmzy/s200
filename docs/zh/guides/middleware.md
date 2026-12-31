@@ -44,23 +44,23 @@ get(app, '/me', (ctx) => json(ctx, ctx.state.user));
 import { withState } from 's200';
 
 const withUser = withState<{ user: User }>(async (ctx, next) => {
-  ctx.state.user = await loadUser(ctx); // 注入器内可写 X 的键
+  ctx.state.user = await loadUser(ctx); // X keys are writable in the injector
   await next();
 });
 
 const app2 = use(app, withUser);        // App<State & { user: User }>
-get(app2, '/me', (ctx) => json(ctx, ctx.state.user)); // User，已类型化
+get(app2, '/me', (ctx) => json(ctx, ctx.state.user)); // User, typed
 ```
 
 注入沿 `use` 调用与实参按交集累积；注入器也可以消费更早的注入 —— 第二个类型参数声明它读取什么，`use` 在编译期强制这个顺序：
 
 ```ts
 const withProfile = withState<{ profile: Profile }, { user: User }>(async (ctx, next) => {
-  ctx.state.profile = await loadProfile(ctx.state.user); // 读取 { user }
+  ctx.state.profile = await loadProfile(ctx.state.user); // reads { user }
   await next();
 });
 use(use(app, withUser), withProfile); // ok
-use(app, withProfile);                // 类型错误 —— { user } 尚未注入
+use(app, withProfile);                // type error — { user } not injected yet
 ```
 
 品牌按作用域流转，另有两点保守边界：

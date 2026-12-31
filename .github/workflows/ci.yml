@@ -26,6 +26,8 @@ jobs:
 
       - run: pnpm lint:ci
       - run: pnpm check:paradigm
+      - run: pnpm check:docs
+      - run: pnpm check:exports
       - run: pnpm typecheck
 
       # Bounded workers: the router micro-bench and smoke run in the same

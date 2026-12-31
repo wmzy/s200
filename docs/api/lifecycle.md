@@ -130,7 +130,7 @@ Runner flags (value flags take both `--flag value` and `--flag=value`):
 | Flag | Meaning |
 | --- | --- |
 | `--port N` | listen port (default `$PORT` or `3000`; `0` picks a free port) |
-| `--host H` | listen host, forwarded to `serve` (default: all interfaces) |
+| `--host H` | listen host, forwarded to `serve` (default `127.0.0.1`, loopback only; pass `--host 0.0.0.0` to expose on the network) |
 | `--watch DIR` | extra directory to watch for reloads — repeatable; the entry's directory is always watched, and `--watch` dirs are appended after `RunDevOptions.watchDirs` |
 | `--env-file FILE` | dotenv-style file parsed by `parseEnv` in lenient mode (`s200/config`: `KEY=VALUE` lines, `export` prefixes, quoted values with escapes, trailing `#` comments; malformed lines are skipped, not fatal) loaded into `process.env` **before the entry module graph is imported** — repeatable; a missing file is a hard error naming the path. Variables already present in `process.env` **win** over the file, matching `node --env-file` semantics (the ambient environment is never overwritten) |
 | `--no-hints` | disable the 404 route-hints middleware (on by default) |

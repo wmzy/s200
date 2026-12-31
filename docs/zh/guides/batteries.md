@@ -201,7 +201,7 @@ get(app, '/list', queryParams((q) => ({
 
 ## WebSocket
 
-`upgradeWebSocket(app, pattern, ...middlewares, handler)` 注册一条 ws 路由（路由器模式语法，先注册先得）—— 与 HTTP 注册器相同的 `...middlewares, handler` variadic 形状，用于路由级门控；处理器得到一个 `send`/`close`/`onMessage`/`onClose`/`onError` socket 外加请求形状的 `ctx`（params/query/url）。升级在握手完成之前先运行应用的 `use(app, …)` 中间件链与路由的中间件：写 `ctx.res`、返回 `Response` 或抛错（与 HTTP 相同地映射 —— `HttpError` → 状态码 + 信封）的中间件拒绝升级，改以该 HTTP 响应作答而非 `101`；批准时 `ctx.state` 的修改随 handler 一并传递，回卷侧中间件看到 `res: undefined` —— socket 即响应（细节见 [WebSocket API](../api/websocket.md#升级上的中间件与鉴权)）。Node 通过适配器的 `upgrade` 选项接线一个零依赖的 RFC 6455 服务器 —— 明文 `ws://`，或把 `upgrade` 与 `https` 配对得到 `wss://`（只有 `http2: true` 排除它）；Bun 通过桥接插入 `Bun.serve`：
+`upgradeWebSocket(app, pattern, ...middlewares, handler)` 注册一条 ws 路由（路由器模式语法，先注册先得）—— 与 HTTP 注册器相同的 `...middlewares, handler` variadic 形状，用于路由级门控；处理器得到一个 `send`/`close`/`onMessage`/`onClose`/`onError` socket 外加请求形状的 `ctx`（params/query/url）。升级在握手完成之前先经过默认同源的浏览器 Origin 校验门（可用 `allowedOrigins` 配置），再运行应用的 `use(app, …)` 中间件链与路由的中间件：写 `ctx.res`、返回 `Response` 或抛错（与 HTTP 相同地映射 —— `HttpError` → 状态码 + 信封）的中间件拒绝升级，改以该 HTTP 响应作答而非 `101`；跨源握手由 Origin 校验门以 `403` 拒绝，批准时 `ctx.state` 的修改随 handler 一并传递，回卷侧中间件看到 `res: undefined` —— socket 即响应（细节见 [WebSocket API](../api/websocket.md#升级上的中间件与鉴权)）。Node 通过适配器的 `upgrade` 选项接线一个零依赖的 RFC 6455 服务器 —— 明文 `ws://`，或把 `upgrade` 与 `https` 配对得到 `wss://`（只有 `http2: true` 排除它）；Bun 通过桥接插入 `Bun.serve`：
 
 ```ts
 import { upgradeWebSocket } from 's200/websocket';
@@ -214,7 +214,7 @@ upgradeWebSocket(app, '/chat/:room', (socket, ctx) => {
 
 await serve(app, { port: 3000, upgrade: createUpgradeHandler(app) });            // node
 serve(app, { port: 3000, websocket: createBunWebSocketBridge(app) });            // bun
-// workers：ws.upgrade(request) ?? createHandler(app).fetch(…) —— 见 WebSocket API 页
+// workers: ws.upgrade(request) ?? createHandler(app).fetch(…) — see the WebSocket API page
 ```
 
 node 服务器实现协议 —— 握手、文本/二进制（含分片）、ping/pong、关闭握手、`maxPayload` 预算（默认 4 MiB，超出为 1009，在帧头解析时强制执行）—— 外加可选的子协议协商与 permessage-deflate（RFC 7692，双向 no-context-takeover），以及心跳面（`socket.ping()` / `socket.onPong()`）：
@@ -269,8 +269,8 @@ use(app, bearerAuth(async (token) => API_TOKEN));
 ```ts
 const pkce = await createPkcePair();
 redirect(ctx, buildAuthorizeUrl(opts, { state, codeChallenge: pkce.codeChallenge }));
-// 之后：refreshToken({ tokenEndpoint, clientId, clientSecret }, { refreshToken: rt });
-// 机器对机器：clientCredentials({ tokenEndpoint, clientId, clientSecret }, { scope: 'orders:read' });
+// later: refreshToken({ tokenEndpoint, clientId, clientSecret }, { refreshToken: rt });
+// machine-to-machine: clientCredentials({ tokenEndpoint, clientId, clientSecret }, { scope: 'orders:read' });
 ```
 
 ## CSRF
@@ -299,7 +299,7 @@ use(app, jwtAuth({ jwks: 'https://idp.example/.well-known/jwks.json' }));
 
 ## Cache
 
-响应缓存，TTL + 类 LRU 淘汰与有界的请求体大小。默认安全：仅 GET/200，`Set-Cookie` 响应从不存储，`Authorization` 请求从不服务，`Cache-Control: no-cache` 强制放行：
+响应缓存，TTL + 类 LRU 淘汰与有界的请求体大小。默认安全：仅 GET/200，`Set-Cookie` 响应从不存储，携带 `Authorization` 或 Cookie 的请求从不服务也不存储（`cacheCookies: true` 可让携带 cookie 的请求参与），`Cache-Control: no-cache` 强制放行：
 
 ```ts
 use(app, cache({ ttl: 60, max: 1000 }));
@@ -343,7 +343,7 @@ const type = want.type(['application/json', 'text/html']) ?? 'application/json';
 use(app, rateLimit({ windowMs: 60_000, limit: 100 }));
 ```
 
-默认键读取 `x-forwarded-for` —— 只有在会覆写它的代理之后才有意义；其他身份传 `key: (ctx) => …`（测试可传 `now` 时钟）。计数器默认在进程内 —— 每实例限额。跨实例共享限额请注入 `store`（原子的 `hit(key, now, limit, windowMs) → { count, retryAt }` —— Redis INCR 形状）。
+当 `s200/trust-proxy` 在链上先运行时，默认键取可信的 `state.proxy.clientIp`，否则为 `'unknown'`（绝不直接读原始 `x-forwarded-for` 头，因此未经代理的调用方全部共享一个 fail-closed 桶）；其他身份传 `key: (ctx) => …`（测试可传 `now` 时钟）。计数器默认在进程内 —— 每实例限额。跨实例共享限额请注入 `store`（原子的 `hit(key, now, limit, windowMs) → { count, retryAt }` —— Redis INCR 形状）。
 
 `skip: (ctx) => boolean` 完全豁免一个请求 —— 不算密钥、不碰 store、不计数、永不拦截（健康检查、内部网段）。
 
@@ -392,9 +392,9 @@ get(app, '/users/:id', (ctx) => jsonRaw(ctx, toUser({ id: 1, name: 'ada' })));
 OpenAPI 注解在响应侧的运行时孪生：`responseCheck(app)` 把 `describeRoute` 的 `responses[status].schema` 变成服务器真正运行的检查，在回卷时对着已物化的响应执行 —— 不匹配时应答 `500 {"error":"Response schema mismatch"}`（走正常错误映射，含 `onError`），而不是让说谎的 body 发出去。只检查 JSON 字节背书 body；流式响应跳过、绝不缓冲；未声明的键即违规（`serialize` 输出侧的闭形状语义）：
 
 ```ts
-use(app, responseCheck(app));                     // fail：不匹配 → 500
+use(app, responseCheck(app));                     // fail: mismatch → 500
 use(app, responseCheck(app, {
-  onMismatch: 'report',                           // 保留响应……
+  onMismatch: 'report',                           // keep the response…
   onIssue: (issues, ctx) => log.warn('drift', { path: ctx.url.pathname, issues }),
 }));
 ```

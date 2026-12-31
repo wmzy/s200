@@ -201,7 +201,7 @@ get(app, '/list', queryParams((q) => ({
 
 ## WebSocket
 
-`upgradeWebSocket(app, pattern, ...middlewares, handler)` registers a ws route (router pattern syntax, first registration wins) — the same variadic `...middlewares, handler` shape as the HTTP registrars, for route-scoped gates; the handler gets a `send`/`close`/`onMessage`/`onClose`/`onError` socket plus a request-shaped `ctx` (params/query/url). Upgrades run the app's `use(app, …)` middleware chain and the route's middlewares before the handshake completes: a middleware that writes `ctx.res`, returns a `Response`, or throws (mapped like HTTP — `HttpError` → status + envelope) rejects the upgrade, and that HTTP response is answered instead of `101`; on approval `ctx.state` mutations ride into the handler and unwinding middlewares see `res: undefined` — the socket is the response (details in the [WebSocket API](../api/websocket.md#middleware--auth-on-upgrades)). Node wires a zero-dependency RFC 6455 server through the adapter's `upgrade` option — plain `ws://`, or `wss://` by pairing `upgrade` with `https` (only `http2: true` excludes it); Bun plugs into `Bun.serve` through the bridge:
+`upgradeWebSocket(app, pattern, ...middlewares, handler)` registers a ws route (router pattern syntax, first registration wins) — the same variadic `...middlewares, handler` shape as the HTTP registrars, for route-scoped gates; the handler gets a `send`/`close`/`onMessage`/`onClose`/`onError` socket plus a request-shaped `ctx` (params/query/url). Upgrades run the app's `use(app, …)` middleware chain and the route's middlewares before the handshake completes, after a browser-origin gate that is same-origin by default (configurable with `allowedOrigins`): a middleware that writes `ctx.res`, returns a `Response`, or throws (mapped like HTTP — `HttpError` → status + envelope) rejects the upgrade, and that HTTP response is answered instead of `101`; a cross-origin handshake is rejected with `403` by the origin gate, and on approval `ctx.state` mutations ride into the handler and unwinding middlewares see `res: undefined` — the socket is the response (details in the [WebSocket API](../api/websocket.md#middleware--auth-on-upgrades)). Node wires a zero-dependency RFC 6455 server through the adapter's `upgrade` option — plain `ws://`, or `wss://` by pairing `upgrade` with `https` (only `http2: true` excludes it); Bun plugs into `Bun.serve` through the bridge:
 
 ```ts
 import { upgradeWebSocket } from 's200/websocket';
@@ -299,7 +299,7 @@ use(app, jwtAuth({ jwks: 'https://idp.example/.well-known/jwks.json' }));
 
 ## Cache
 
-Response cache with TTL + LRU-ish eviction and a bounded body size. Safe by default: GET/200-only, `Set-Cookie` responses are never stored, `Authorization` requests never served, `Cache-Control: no-cache` forces a pass:
+Response cache with TTL + LRU-ish eviction and a bounded body size. Safe by default: GET/200-only, `Set-Cookie` responses are never stored, `Authorization` and cookie-bearing requests are never served or stored (`cacheCookies: true` opts cookies in), `Cache-Control: no-cache` forces a pass:
 
 ```ts
 use(app, cache({ ttl: 60, max: 1000 }));
@@ -343,7 +343,7 @@ True sliding-window gate per client key: every hit expires `windowMs` after it l
 use(app, rateLimit({ windowMs: 60_000, limit: 100 }));
 ```
 
-The default key reads `x-forwarded-for` — only meaningful behind a proxy that overwrites it; pass `key: (ctx) => …` for any other identity (and a `now` clock for tests). The counters live in-process by default — per-instance limits. For shared limits across instances, inject a `store` (atomic `hit(key, now, limit, windowMs) → { count, retryAt }` — the Redis INCR shape).
+The default key is the trusted `state.proxy.clientIp` when `s200/trust-proxy` ran earlier in the chain, and `'unknown'` otherwise (never a raw `x-forwarded-for` header, so every unproxied caller shares one fail-closed bucket); pass `key: (ctx) => …` for any other identity (and a `now` clock for tests). The counters live in-process by default — per-instance limits. For shared limits across instances, inject a `store` (atomic `hit(key, now, limit, windowMs) → { count, retryAt }` — the Redis INCR shape).
 
 `skip: (ctx) => boolean` exempts a request entirely — no key computed, no store hit, nothing counted, never blocked (health checks, internal CIDRs).
 

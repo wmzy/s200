@@ -28,7 +28,7 @@ use(app, cors({ origin: 'https://app.example', credentials: true }));
 无会话同步令牌：HMAC 签名（`nonce` + 过期期），只有你的密钥能铸造，经 cookie 传递，在非安全请求上对**头部/表单字段**与请求 `Origin` 双重校验 —— `Origin` 缺席时（同源表单提交常不带它）退回 `Sec-Fetch-Site: cross-site` 直接拒绝，`same-origin`/`same-site`/`none` 放行到令牌校验（堵死两个经典双重提交漏洞）：
 
 ```ts
-const csrf = createCsrf({ secret: CSRF_SECRET });   // 密钥别进版本控制
+const csrf = createCsrf({ secret: CSRF_SECRET });   // keep the secret out of version control
 use(app, csrf.middleware);
 get(app, '/form', (ctx) => html(ctx, `<input type="hidden" name="_csrf" value="${await csrf.token(ctx)}">`));
 ```
@@ -125,8 +125,8 @@ HS256/384/512、RS256/384/512、PS256/384/512、ES256/384/512 与 EdDSA（Ed2551
 const token = await signJwt({ sub: userId }, JWT_SECRET, { expiresIn: 3600 });
 use(app, jwtAuth({ secret: JWT_SECRET }));
 get(app, '/me', (ctx) => json(ctx, ctx.state.jwt));
-// 密钥轮换：use(app, jwtAuth({ jwks: 'https://idp.example/.well-known/jwks.json' }));
-// 外部共享/外部设限：use(app, jwtAuth({ jwks: { url, store: redisJwksStore } }));
+// Key rotation: use(app, jwtAuth({ jwks: 'https://idp.example/.well-known/jwks.json' }));
+// Shared/bounded externally: use(app, jwtAuth({ jwks: { url, store: redisJwksStore } }));
 ```
 
 ## OAuth（`s200/oauth`）
@@ -180,7 +180,7 @@ const machine = await clientCredentials(
 安全默认基线，在 unwind 时盖上（回退响应也包含）；响应已有的头绝不覆盖，`false` 则移除某项：
 
 ```ts
-use(app, secureHeaders());  // nosniff、DENY 框架嵌入、strict-origin-when-cross-origin、COOP/CORP same-origin
+use(app, secureHeaders());  // nosniff, DENY framing, strict-origin-when-cross-origin, COOP/CORP same-origin
 ```
 
 `SecureHeadersOptions`：
@@ -222,7 +222,7 @@ use(app, async (ctx, next) => {
 ```ts
 use(app, secureHeaders({
   contentSecurityPolicy: {
-    nonce: true,   // 每请求 nonce，挂在 ctx.state.cspNonce
+    nonce: true,   // per-request nonce, parked on ctx.state.cspNonce
     policy: { 'default-src': ["'self'"], 'script-src': ["'nonce-{{nonce}}'"] },
   },
 }));
@@ -245,21 +245,23 @@ use(app, rateLimit({ windowMs: 60_000, limit: 100 }));
 | --- | --- | --- |
 | `windowMs` | `60_000` | 窗口长度（毫秒） |
 | `limit` | `60` | 每窗口每密钥请求数 |
-| `key` | 链上先注册了 `s200/trust-proxy` 时取其可信 `state.proxy.clientIp`，否则首个非空 `x-forwarded-for` 跳 | 身份选择器 `(ctx) => string` —— 传你自己的（以及测试用的 `now` 时钟） |
+| `key` | 链上先注册了 `s200/trust-proxy` 时取其可信 `state.proxy.clientIp`，否则 `'unknown'` | 身份选择器 `(ctx) => string` —— 传你自己的（以及测试用的 `now` 时钟） |
 | `skip` | — | `(ctx) => boolean` —— `true` 完全豁免该请求：不算密钥、不碰 store、不计数、永不拦截，`next()` 立即执行（健康检查、内部网段） |
 | `now` | `Date.now` | 时钟覆盖 |
 | `store` | 每密钥进程内双端队列 | 跨实例共享计数：一个 `RateLimitStore` —— `hit(key, now, limit, windowMs) => RateLimitHit \| Promise<RateLimitHit>` —— 必须按键原子（Redis INCR + PEXPIRE 形状） |
 
 `RateLimitHit`：`{ count: number; retryAt: number }` —— 存活计数与最早可重试时间。默认存储是每实例的；共享限流需要注入 `store`。
 
+默认键绝不直接读取 `X-Forwarded-For`（或任何客户端可写的头）：本闸门之前没有 `s200/trust-proxy` 时，所有请求共享唯一的 `'unknown'` 桶（fail-closed）。直接暴露的部署必须传 `key: (ctx) => …`，或在 `rateLimit` 之前注册 `trustProxy` 以使用可信客户端地址。
+
 429 响应在 `Retry-After` 之外携带 IETF 限流头（`RateLimit-Limit`、`RateLimit-Remaining`、`RateLimit-Reset` —— draft-ietf-httpapi-ratelimit-headers）：整数字符串，分别为限额 / 被拦截时的 `0` / 最早阻断命中过期前的剩余秒数（与 `Retry-After` 同一余量）。与所有 HTTP/2 响应头一样，线上名称为小写。
 
 ## 信任代理（`s200/trust-proxy`）
 
-从 `X-Forwarded-Proto`/`X-Forwarded-Host` 修正 `ctx.url` 的协议/主机，并在 `ctx.state.proxy` 记录客户端地址，`X-Forwarded-For` 按跳计数（从右向左选取，跳过非可信跳）。把它注册在 `s200/csrf`、`s200/rate-limit`、`s200/secure-headers` 以及一切构造绝对 URL 的功能**之前**：
+从 `X-Forwarded-Proto`/`X-Forwarded-Host` 修正 `ctx.url` 的协议/主机，并在 `ctx.state.proxy` 记录客户端地址，`X-Forwarded-For` 按跳计数（从右向左选取，跳过非可信跳）。转发的 host 按完整 authority 解析：不带端口的 `X-Forwarded-Host` 会清除 `ctx.url` 上已有的内部端口，因此 `ctx.url.origin` 反映公网 origin（供 WebSocket Origin 校验与绝对链接使用）。把它注册在 `s200/csrf`、`s200/rate-limit`、`s200/secure-headers` 以及一切构造绝对 URL 或比较 origin 的功能**之前**：
 
 ```ts
-use(app, trustProxy({ hops: 1 }));   // 位于一个可信反向代理之后
+use(app, trustProxy({ hops: 1 }));   // behind one trusted reverse proxy
 ```
 
 `TrustProxyOptions`：`{ hops?（默认 1）, protoHeader?, hostHeader?, forHeader? }`。`ctx.state.proxy` 条目（`TrustProxyInfo`）：`{ proto?, host?, clientIp? }` —— 用 `TrustProxyState` 增强 `State` 即可带类型读取。

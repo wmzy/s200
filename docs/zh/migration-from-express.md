@@ -73,7 +73,7 @@ s200 保留了你熟悉的心智模型——路由、中间件、`req`/`res` 式
 
 ```ts
 use(app, logger());
-// ISO 时间 METHOD path 状态码 时长
+// ISO-time METHOD path status duration
 ```
 
 **CORS：**
@@ -97,7 +97,7 @@ const api = createApp();
 use(api, bearerAuth(async (token) => token === API_TOKEN));
 get(api, '/users', listUsers);
 const app = createApp();
-mount(app, '/api', api);   // api 的中间件在挂载后的路由上变为路由作用域
+mount(app, '/api', api);   // api's middlewares become route-scoped on mounted routes
 ```
 
 **带缓存的静态文件：**
@@ -106,7 +106,7 @@ mount(app, '/api', api);   // api 的中间件在挂载后的路由上变为路�
 use(app, serveStatic({
   read: createFileReader('public'),
   stat: createFileStat('public'),          // ETag/Last-Modified + 304
-  readRange: createFileRangeReader('public'), // 流式 range 响应
+  readRange: createFileRangeReader('public'), // streamed ranges
   root: 'public',
   cacheControl: 'public, max-age=3600',
 }));

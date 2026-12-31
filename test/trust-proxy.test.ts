@@ -31,6 +31,28 @@ describe('trust-proxy', () => {
     body.ip?.should.equal('203.0.113.9');
   });
 
+  it('replaces the port from a forwarded host that omits one, and keeps an explicit port', async () => {
+    const app = createApp();
+    use(app, trustProxy());
+    get(app, '/origin', (ctx) => new Response(ctx.url.origin));
+
+    const defaultPort = await handle(
+      app,
+      new Request('http://internal:3000/origin', {
+        headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'public.example' },
+      })
+    );
+    (await defaultPort.text()).should.equal('https://public.example');
+
+    const explicitPort = await handle(
+      app,
+      new Request('http://internal:3000/origin', {
+        headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'public.example:8443' },
+      })
+    );
+    (await explicitPort.text()).should.equal('https://public.example:8443');
+  });
+
   it('counts hops from the right and leaves plain requests untouched', async () => {
     const app = createApp();
     use(app, trustProxy({ hops: 2 }));

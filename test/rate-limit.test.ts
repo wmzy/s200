@@ -53,15 +53,18 @@ describe('rateLimit', function () {
     (await handle(app, new Request('http://localhost/'))).status.should.equal(200);
   });
 
-  it('keys buckets by x-forwarded-for by default, and by a custom key fn', async function () {
+  it('never trusts x-forwarded-for by default, and honors a custom key fn', async function () {
     const time = clock();
     const app = createApp();
     use(app, rateLimit({ windowMs: 1000, limit: 1, now: time.now }));
     get(app, '/', () => new Response('ok'));
     const a = (headers: Record<string, string>) =>
       new Request('http://localhost/', { headers });
+    // Without trust-proxy the header is client-writable, so every request
+    // lands in the shared `'unknown'` bucket — spoofing a fresh address
+    // cannot mint a fresh bucket.
     (await handle(app, a({ 'x-forwarded-for': '1.1.1.1' }))).status.should.equal(200);
-    (await handle(app, a({ 'x-forwarded-for': '2.2.2.2' }))).status.should.equal(200);
+    (await handle(app, a({ 'x-forwarded-for': '2.2.2.2' }))).status.should.equal(429);
     (await handle(app, a({ 'x-forwarded-for': '1.1.1.1, 10.0.0.1' }))).status.should.equal(429);
 
     const custom = createApp();
@@ -92,12 +95,14 @@ describe('rateLimit', function () {
     // (9.9.9.9) keeps one bucket, so the second request trips the limit.
     (await handle(app, a('spoof-1, 9.9.9.9'))).status.should.equal(200);
     (await handle(app, a('spoof-2, 9.9.9.9'))).status.should.equal(429);
-    // Without trust-proxy state the leftmost entry is all there is.
+    // Without trust-proxy the forwarded header is ignored entirely:
+    // spoofed entries all share the fail-closed `'unknown'` bucket.
     const bare = createApp();
     use(bare, rateLimit({ windowMs: 1000, limit: 1, now: time.now }));
     get(bare, '/', () => new Response('ok'));
     (await handle(bare, a('spoof-1, 9.9.9.9'))).status.should.equal(200);
-    (await handle(bare, a('spoof-2, 9.9.9.9'))).status.should.equal(200);
+    (await handle(bare, a('spoof-2, 9.9.9.9'))).status.should.equal(429);
+    (await handle(bare, new Request('http://localhost/'))).status.should.equal(429);
   });
 
   it('rejects non-positive window and limit at creation', function () {

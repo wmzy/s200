@@ -35,7 +35,7 @@ type StandardSchemaV1 = { '~standard': { version: 1; vendor: string; validate(va
 type StandardSchema<T = unknown> = StandardSchemaV1 & { types?: { input: unknown; output: T } };
 type StandardIssue = { message: string; path?: readonly PropertyKey[] };
 type StandardResult = { value?: unknown; issues?: readonly StandardIssue[] };
-type ReportedIssue = { path: string; message: string };   // 422 体里的 issue 条目
+type ReportedIssue = { path: string; message: string };   // the 422 body's issue entry
 type InputOf<S> = …;   // schema.types.input
 type OutputOf<S> = …;  // schema.types.output
 ```
@@ -78,7 +78,7 @@ get(app, '/me', validateHeaders(AuthSchema), (ctx) => { … });   // same, over 
 ```ts
 get(app, '/list', queryParams((q) => ({
   page: Number(q.page ?? 1),
-  tags: q.tag ?? [],                    // 重复的 ?tag=a&tag=b → ['a','b']
+  tags: q.tag ?? [],                    // repeated ?tag=a&tag=b → ['a','b']
 })), (ctx) => json(ctx, ctx.state.validated));
 ```
 
@@ -118,9 +118,9 @@ const type = want.type(['application/json', 'text/html']) ?? 'application/json';
 ```ts
 import { streamForm } from 's200/multipart';
 await streamForm(ctx, (part) => { /* part.name, part.data, … */ });
-// streamForm(ctx, onPart, options?) —— options.limit 限制全体字节预算
-// （默认 16 MiB；Infinity 解除）；
-// maxParts（默认 256）与 maxPartSize（默认 8 MiB）约束表单
+// streamForm(ctx, onPart, options?) — options.limit budgets the whole body
+// (default 16 MiB; Infinity lifts it);
+// maxParts (default 256) and maxPartSize (default 8 MiB) bound the form
 ```
 
 `FormPart`：`{ name: string; filename?: string; contentType?: string; data: Uint8Array }` —— 二进制安全、字节精确。
@@ -138,13 +138,13 @@ import { writeFile } from 'node:fs/promises';
 
 const result = await uploadForm(
   ctx,
-  // filename 是原始客户端输入 —— 拼进路径前先净化
-  (file) => writeFile(join(dir, safeFilename(file.filename)), file.data),   // sink
+  // filenames are raw client input — sanitize before they meet a path
+  (file) => writeFile(join(dir, safeFilename(file.filename)), file.data),   // the sink
   {
-    limit: 10 * 1024 * 1024,          // 总体预算（默认 16 MiB），流式过程中强制执行
-    maxFileSize: 5 * 1024 * 1024,     // 每文件上限（413）；只管文件，且仅在 8 MiB 流式地板之上才中途强制
-    maxFiles: 8,                        // 文件 part 数上限（413）
-    accept: ['image/'],                 // content-type 白名单（415）
+    limit: 10 * 1024 * 1024,          // total body budget (default 16 MiB), enforced while streaming
+    maxFileSize: 5 * 1024 * 1024,     // per-file cap (413); files only, mid-stream only above the 8 MiB streaming floor
+    maxFiles: 8,                        // file-part cap (413)
+    accept: ['image/'],                 // content-type allowlist (415)
   }
 );
 // result: { files: UploadedFile[], fields: QueryRecord }
@@ -175,7 +175,7 @@ uploadForm(ctx, sink, {
   sniff: (head, part) =>
     part.contentType === 'image/png'
       ? head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e
-      : true,   // 裁定完全归你 —— 零内置签名
+      : true,   // the verdict is entirely yours — zero built-in signatures
 });
 ```
 

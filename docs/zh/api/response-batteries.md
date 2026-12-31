@@ -10,7 +10,7 @@
 const toUser = serialize({
   type: 'object',
   properties: { id: { type: 'integer' }, name: { type: 'string' } },
-  required: ['id', 'name'] as const,   // as const：数组字面量驱动可选性
+  required: ['id', 'name'] as const,   // as const: the array literal drives optionality
 });
 get(app, '/users/:id', (ctx) => jsonRaw(ctx, toUser({ id: 1, name: 'ada' })));
 ```
@@ -30,11 +30,13 @@ type SerializeSchema =
   | { type: 'object'; properties: { [key: string]: SerializeSchema }; required?: readonly string[] }
   | { type: 'array'; items?: SerializeSchema }
   | { readonly type: PrimitiveType; readonly nullable?: boolean };
-// 每个节点还接受可选 `title?: string` —— 纯注解：`toJsonSchema` 把它带入
-// 输出的 JSON Schema（在 `s200/openapi` 里为去重后的 `components.schemas`
-// 条目命名）；序列化与校验忽略它。不带 `items` 的数组元素不受约束：
-// `serialize` 把数组原样交给 `JSON.stringify`，校验器只检查数组性，
-// `InferSchema` 读作 `unknown[]`。
+// Every node also accepts an optional `title?: string` — a pure
+// annotation: `toJsonSchema` carries it into the emitted JSON Schema
+// (naming deduplicated `components.schemas` in `s200/openapi`);
+// serialization and validation ignore it. An array without `items`
+// leaves its elements unconstrained: `serialize` passes the array
+// through `JSON.stringify` verbatim, the validators only check
+// array-ness, and `InferSchema` reads `unknown[]`.
 ```
 
 `PrimitiveType` 命名叶子备选：`'string' | 'number' | 'integer' | 'boolean' | 'null'`。
@@ -66,7 +68,7 @@ exampleToSchema({ id: 1, roles: ['a', 'b'] });
 在字节支撑的响应上盖 SHA-1 实体标签（默认弱标签），并以 `304` 应答 `If-None-Match` 命中。字节支撑意味着显式 `content-length` —— s200 的响应助手会设置，裸 `new Response('…')` 不会。分块/流式响应（SSE、`s200/streaming`）与 range 响应（206）被跳过而非缓冲。仅 `2xx` 响应会被盖标签，已带 `etag` 头的响应原样透传 —— 自己设置的标签优先。`304` 会丢弃复制来的 `content-length`（RFC 9110 §15.4.5：省略，而非本应具有的大小），其余盖过标签的头保留。
 
 ```ts
-use(app, etag());                    // 默认 W/"…"
+use(app, etag());                    // W/"…" by default
 use(app, etag({ strong: true }));    // "…"
 ```
 
@@ -101,13 +103,13 @@ use(app, compress({ brotli: { compress: brotliCompress } }));
 import { stream, streamSSE } from 's200/streaming';
 
 get(app, '/log', (ctx) => stream(ctx, async (w) => {
-  for (const line of lines) { await w.write(line); }   // write 等待背压
+  for (const line of lines) { await w.write(line); }   // write awaits backpressure
   w.close();
 }));
 
 get(app, '/events', (ctx) => streamSSE(ctx, async (sse) => {
   await sse.writeSSE({ id: '1', event: 'tick', data: { t: Date.now() } });
-  sse.heartbeat();                                     // keep-alive 注释
+  sse.heartbeat();                                     // keep-alive comment
 }));
 ```
 

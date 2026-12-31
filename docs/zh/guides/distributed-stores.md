@@ -6,7 +6,7 @@ s200 的 `rateLimit` 和 `createSession` 这两个 battery 自带进程内默认
 
 ```ts
 import { Redis } from 'ioredis';
-import { createRedisRateLimitStore, createRedisSessionStore } from './redis-stores'; // 已 vendor
+import { createRedisRateLimitStore, createRedisSessionStore } from './redis-stores'; // vendored
 
 const redis = new Redis(process.env.REDIS_URL!);
 const rl = createRedisRateLimitStore(redis);
@@ -18,13 +18,13 @@ const sessions = createRedisSessionStore(redis, 'myapp:sess:');
 两个契约都小到一口气就能读完：
 
 ```ts
-// rateLimit：只有一个方法，且必须按键原子执行
+// rateLimit: one method, and it must be atomic per key
 type RateLimitStore = {
   hit(key: string, now: number, limit: number, windowMs: number):
     RateLimitHit | Promise<RateLimitHit>; // { count, retryAt }
 };
 
-// createSession：三个方法；set 接收 cookie 的 TTL
+// createSession: three methods; set receives the cookie's TTL
 type SessionStore = {
   get(id: string): SessionData | undefined | Promise<SessionData | undefined>;
   set(id: string, data: SessionData, ttlSeconds: number): void | Promise<void>;
@@ -76,9 +76,9 @@ const redis = {
 ```ts
 import { createApp, get, use } from 's200';
 import { rateLimit } from 's200/rate-limit';
-import { createRedisRateLimitStore } from './redis-stores'; // 已 vendor
+import { createRedisRateLimitStore } from './redis-stores'; // vendored
 
-const store = createRedisRateLimitStore(redis); // 键在 's200:rl:' 前缀下
+const store = createRedisRateLimitStore(redis); // keys under 's200:rl:'
 const app = createApp();
 use(app, rateLimit({ windowMs: 60_000, limit: 100, store }));
 get(app, '/', (ctx) => new Response('ok'));
@@ -105,17 +105,17 @@ return { count, ttl }
 
 如果在你的限额下边缘突发不可接受，可以按比例缩小 `windowMs`（半限额的 30 秒窗口近似 60 秒滑动预算），或者把脚本升级为有序集合窗口（`ZREMRANGEBYSCORE` + `ZADD` + `ZCARD` + `PEXPIRE`，仍然是一条 EVAL）——store 契约接受任何如实上报 `{ count, retryAt }` 的实现。
 
-**键与前缀。** 键就是 battery 的 `key` 选项产出的值（默认取 `x-forwarded-for` 的第一跳——只有在会覆写它的代理后面才有意义），统一加 `s200:rl:` 前缀。多个应用共享同一个 Redis 时应传入互不相同的前缀：`createRedisRateLimitStore(redis, 'api-a:rl:')`。
+**键与前缀。** 键就是 battery 的 `key` 选项产出的值（`s200/trust-proxy` 先运行时取可信的 `state.proxy.clientIp`，否则为 `'unknown'` —— 绝不直接读原始 `x-forwarded-for` 头），统一加 `s200:rl:` 前缀。多个应用共享同一个 Redis 时应传入互不相同的前缀：`createRedisRateLimitStore(redis, 'api-a:rl:')`。
 
 ## 会话：与 cookie 同生共死的记录
 
 ```ts
 import { createSession } from 's200/session';
-import { createRedisSessionStore } from './redis-stores'; // 已 vendor
+import { createRedisSessionStore } from './redis-stores'; // vendored
 
 const { middleware } = createSession({
   secret: process.env.SESSION_SECRET!,
-  store: createRedisSessionStore(redis), // 键在 's200:sess:' 前缀下
+  store: createRedisSessionStore(redis), // keys under 's200:sess:'
 });
 ```
 

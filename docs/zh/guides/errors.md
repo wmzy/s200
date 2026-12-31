@@ -65,7 +65,7 @@ const app = createApp({ logError: (error) => log('error', { err: error }) });
 ```ts
 use(app, async (ctx, next) => {
   await next();
-  // 这里 ctx.res 已存在，恒成立 —— 包括下方 handler 的 500。
+  // ctx.res is set here, always — a 500 from the handler below included.
   logger.info(`${ctx.req.method} ${ctx.url.pathname} → ${ctx.res?.status}`);
 });
 ```
@@ -113,7 +113,7 @@ get(app, '/users/:id', throws({ 404: { error: 'no such user' } }), (ctx) => …)
 const client = createClient(app);
 const res = await client.get('/users/:id', { id: '7' });
 if (res.status === 404) {
-  const body = res.json(); // 类型化为声明的 404 body
+  const body = res.json(); // typed as the declared 404 body
 }
 ```
 

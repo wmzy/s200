@@ -18,12 +18,12 @@ send(ctx, bytes, { headers: { 'content-type': 'application/pdf' } });
 
 ```ts
 use(app, async (ctx, next) => {
-  setHeader(ctx, 'x-powered-by', 's200');     // 尚无响应：先挂起
+  setHeader(ctx, 'x-powered-by', 's200');     // no response yet: deferred
   const start = performance.now();
   await next();
-  setHeader(ctx, 'x-duration', String(performance.now() - start));  // 直接写入
+  setHeader(ctx, 'x-duration', String(performance.now() - start));  // direct
 });
-// 一次设置多个：
+// many at once:
 use(app, async (ctx, next) => {
   setHeaders(ctx, { 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff' });
   await next();

@@ -100,12 +100,12 @@ type Ctx = { req, url, params, query, state, signal, route, res };
 ### 错误
 
 ```ts
-httpError(422, 'Invalid article');          // → HttpError（带标签的数据）
-isHttpError(e);                              // 结构检查，不用 instanceof
-toErrorResponse(e);                          // → 默认映射后的 Response
-retryAfterSeconds(ms);                       // 剩余毫秒向上取整、下限 1（Retry-After）
-throws(401, 404);                            // 面向客户端的错误分支门
-throws({ 422: { issues: string[] } });       // 附带结构化 body 形状
+httpError(422, 'Invalid article');          // → HttpError (tagged data)
+isHttpError(e);                              // structural check, no instanceof
+toErrorResponse(e);                          // → the default-mapped Response
+retryAfterSeconds(ms);                       // ceil of remaining ms, floored at 1 (Retry-After)
+throws(401, 404);                            // client-facing error-branch gate
+throws({ 422: { issues: string[] } });       // with structured body shapes
 ```
 
 错误是按结构检查的带标签数据，因此能跨越 bundle 边界存活。
@@ -149,9 +149,9 @@ body 形状）合并进 `s200/client` 按状态码判别的 `res.status` /
 minor）。
 
 ```
-s200                （核心 barrel：createApp、注册器、响应辅助函数、
-                     错误模型、路由）
-s200/node  s200/bun  s200/cloudflare               （适配器）
+s200                (the core barrel: createApp, registrars, respond
+                     helpers, error model, routing)
+s200/node  s200/bun  s200/cloudflare               (adapters)
 s200/cors  s200/logger  s200/cookies  s200/validate  s200/query
 s200/rate-limit  s200/compress  s200/etag  s200/request-id  s200/timeout
 s200/websocket  s200/websocket/node  s200/websocket/bun
@@ -178,7 +178,7 @@ s200/openapi  s200/trust-proxy  s200/otel  s200/codegen  s200/multipart
 s200/session  s200/swagger  s200/upload  s200/lifecycle  s200/health
 s200/config  s200/schedule  s200/version  s200/events  s200/als
 s200/response-check  s200/aws-lambda  s200/vercel  s200/mcp
-s200/timing  s200/proxy
+s200/timing  s200/proxy  s200/load-shed  s200/circuit-breaker
 s200/websocket/cloudflare
 s200/shard*  s200/gateway*  s200/shard-dev*  s200/executor*  s200/unit-metrics*
 ```

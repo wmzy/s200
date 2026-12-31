@@ -68,16 +68,16 @@ const app = createApp<MyState>({ strict: false });
 ## 注册
 
 ```ts
-use(app, mw);                                   // 全局中间件
-use(app, withState<{ user: User }>(injectUser)); // 全局注入器 —— 加宽 S
-use(app, '/admin', adminMw, auditMw);         // 前缀作用域中间件
-usePlugin(app, plugin);                       // `(app) => void` 扩展钩子
-mount(app, '/v1', v1App);                    // 把子应用路由挂到前缀下
-addRoute(app, 'GET', '/raw', handler);        // 动态方法注册器（方法在前）
+use(app, mw);                                   // global middleware
+use(app, withState<{ user: User }>(injectUser)); // global injector — widens S
+use(app, '/admin', adminMw, auditMw);         // prefix-scoped middlewares
+usePlugin(app, plugin);                       // (app) => void extension hook
+mount(app, '/v1', v1App);                     // mount a sub-app's routes under a prefix
+addRoute(app, 'GET', '/raw', handler);        // dynamic-method registrar (method first)
 get / post / put / patch / del / head / options / all (app, pattern, handler, middlewares?)
-removeRoute(app, method, pattern);            // 运行时过滤（类型层对应：RouteFilter）
+removeRoute(app, method, pattern);            // runtime filter (typed twin: RouteFilter)
 
-routes(app)                                    // 同一批注册器的可链式语法糖
+routes(app)                                    // chainable sugar over the same registrars
   .use(withState<{ user: User }>(injectUser))
   .get('/users/:id', (ctx) => json(ctx, { id: ctx.params.id }))
   .post('/users', createUser);
@@ -106,11 +106,11 @@ koa-compose 语义：下游按注册序、上游逆序。抛错使整链拒绝�
 
 ```ts
 const withUser = withState<{ user: User }>(async (ctx, next) => {
-  ctx.state.user = await loadUser(ctx); // 注入器内可写 X 的键
+  ctx.state.user = await loadUser(ctx); // X keys are writable in the injector
   await next();
 });
 const app2 = use(app, withUser); // App<State & { user: User }, R>
-get(app2, '/me', (ctx) => json(ctx, ctx.state.user)); // User，已类型化
+get(app2, '/me', (ctx) => json(ctx, ctx.state.user)); // User, typed
 ```
 
 把中间件打品牌为 state 注入器：`X` 声明它在 `next()` 前写入 `ctx.state` 的键，`use` 把 `_state` 幻影收集进应用的 `S`（`S & X`）—— 下游中间件与 handler 类型化地读到注入键，既不需要手写应用 state 接口、也不需要全局 `declare module` 合并。（`onError`/`onNotFound` 策略回调在 `createApp` 时定型、先于任何注入 —— 它们运行时能观察到注入值，类型以其自身声明为准。）第二个类型参数（默认：全局 `State`）是中间件可**读取**的 —— 注入器消费更早注入时显式传入，`use` 随即在编译期强制注入顺序。注入沿 `use` 调用与实参按交集累积；普通中间件是恒等情形（贡献坍缩、应用类型不变）。
@@ -136,10 +136,10 @@ get(app2, '/me', (ctx) => json(ctx, ctx.state.user)); // User，已类型化
 export type HttpError = { status: number; message: string; body?: unknown; headers?: Record<string, string>; cause?: unknown };
 
 httpError<S extends number, B>(status, message?, body?, headers?, cause?): HttpError & { status: S; body?: B };
-isHttpError(e): e is HttpError;          // 鸭子类型 —— 绝不用 instanceof
-toErrorResponse(error): Response;        // 任意抛出的值 → Response
-retryAfterSeconds(ms): number;           // 剩余毫秒向上取整、下限 1 —— 共享的 Retry-After 秒数约定
-throws(401, 404);                        // 声明错误分支（类型层）
+isHttpError(e): e is HttpError;          // duck typing — never instanceof
+toErrorResponse(error): Response;        // any thrown value → Response
+retryAfterSeconds(ms): number;           // ceil of remaining ms, floored at 1 — the shared Retry-After convention
+throws(401, 404);                        // declares error branches (type-level)
 throws<{ 401: { error: string } }>({ … });
 ```
 

@@ -10,18 +10,18 @@
 send(ctx, body, init?): StatusedResponse<S>          // BodyInit | Uint8Array | null
 json<T, S>(ctx, data, init?): JsonResponse<T, S>    // JSON.stringify + content-length
 text<S>(ctx, body, init?): StatusedResponse<S>      // text/plain; charset=utf-8
-html<S>(ctx, body, init?): StatusedResponse<S>      // text/html; charset=utf-8 —— 不转义
-redirect<S>(ctx, location, status?): StatusedResponse<S>  // 默认 302
-stringResponse<S>(ctx, body, init?, fallbackContentType?): StatusedResponse<S>  // 共享的字符串体收尾
-adoptResponse(ctx, res): Response                   // ctx.res = res + 挂起头部随行
-jsonFallback(ctx | undefined, status, message, extraHeaders?): Response  // { error } 回退信封
-setHeader(ctx, name, value)                         // 直接写入；响应未物化时挂起
-setHeaders(ctx, { name: value })                    // 一次多个，按插入顺序
-resOf(ctx): Response                                // next() 之后读取 res，误用时点名抛错
+html<S>(ctx, body, init?): StatusedResponse<S>      // text/html; charset=utf-8 — NOT escaped
+redirect<S>(ctx, location, status?): StatusedResponse<S>  // default 302
+stringResponse<S>(ctx, body, init?, fallbackContentType?): StatusedResponse<S>  // the shared string-body tail
+adoptResponse(ctx, res): Response                   // ctx.res = res + deferred headers ride it
+jsonFallback(ctx | undefined, status, message, extraHeaders?): Response  // the { error } fallback envelope
+setHeader(ctx, name, value)                         // direct, or deferred pre-response
+setHeaders(ctx, { name: value })                    // many at once, insertion order
+resOf(ctx): Response                                // post-next() res read, misuse-naming throw
 escapeHtml(value): string                            // & < > " '
-utf8Length(value): number                            // ASCII 快速路径，不分配编码器
-newResponse(ctx, body, init?): Response             // light 路径上为 LightResponse
-drainPendingHeaders(ctx, res)                       // 低层钩子：见下
+utf8Length(value): number                            // ASCII fast path, no encoder allocation
+newResponse(ctx, body, init?): Response             // LightResponse on the light path
+drainPendingHeaders(ctx, res)                       // low-level: see below
 ```
 
 | 类型 | 含义 |
@@ -70,9 +70,9 @@ function statusLine(ctx: SettledCtx): string {
 
 ```ts
 readText(ctx, options?): Promise<string>
-readJson<T = unknown>(ctx, options?): Promise<T>     // 非法 JSON → 400 HttpError
-readForm(ctx, options?): Promise<FormData>           // urlencoded + multipart，经全新 Request 重放
-readStream(ctx, options?): ReadableStream<Uint8Array> // 从不缓冲；预算随字节流动强制执行
+readJson<T = unknown>(ctx, options?): Promise<T>     // 400 HttpError on invalid JSON
+readForm(ctx, options?): Promise<FormData>           // urlencoded + multipart, replayed through a fresh Request
+readStream(ctx, options?): ReadableStream<Uint8Array> // never buffers; budget enforced as bytes flow
 ```
 
 `BodyOptions`：

@@ -1,6 +1,6 @@
 # WebSocket (`s200/websocket`, `s200/websocket/node`, `s200/websocket/bun`, `s200/websocket/cloudflare`)
 
-WebSocket routes in the `data + functions` shape: `upgradeWebSocket` records `pattern → handler` routes on the app (pure data), and the runtime adapters consult the registry when a connection upgrades. Patterns use the router's segment syntax (`:param`, terminal `*rest`); matching is strict and first registration wins, exactly like HTTP routes. Upgrades run the app's middleware chain and the route's middlewares before the handshake completes — [Middleware & auth on upgrades](#middleware--auth-on-upgrades).
+WebSocket routes in the `data + functions` shape: `upgradeWebSocket` records `pattern → handler` routes on the app (pure data), and the runtime adapters consult the registry when a connection upgrades. Patterns use the router's segment syntax (`:param`, terminal `*rest`); matching is strict and first registration wins, exactly like HTTP routes. Upgrades run the app's middleware chain and the route's middlewares before the handshake completes — [Middleware & auth on upgrades](#middleware--auth-on-upgrades) — and every handshake passes a browser-origin gate that is same-origin by default ([Origin validation](#origin-validation)).
 
 ## Registration (`s200/websocket`)
 
@@ -32,9 +32,19 @@ serve(app, { port: 3000, websocket: createBunWebSocketBridge(app) });           
 
 `upgradeWebSocket` mirrors the HTTP registrars' variadic shape: every argument between the pattern and the terminal handler is a route-scoped middleware, and the old four-argument form (`handler, options?` with no middlewares) keeps working.
 
-`WebSocketRoute`: `{ pattern, segments, middlewares, handler, protocols?, perMessageDeflate? }` — one registry entry. The registry lives off-app (a `WeakMap` beside the app), so the core `App` shape stays HTTP-only and WebSocket state tree-shakes out of every non-WS consumer. `WebSocketMatch`: `{ route, params }` — what `matchWebSocket` returns.
+`WebSocketRoute`: `{ pattern, segments, middlewares, handler, protocols?, perMessageDeflate?, allowedOrigins? }` — one registry entry. The registry lives off-app (a `WeakMap` beside the app), so the core `App` shape stays HTTP-only and WebSocket state tree-shakes out of every non-WS consumer. `WebSocketMatch`: `{ route, params }` — what `matchWebSocket` returns.
 
-`WebSocketRouteOptions`: `{ protocols?: readonly string[]; perMessageDeflate?: boolean }` — subprotocols in server preference order (the first one the client also offered wins); permessage-deflate (RFC 7692) negotiated as no-context-takeover both ways (node adapter implements it; the bun bridge leaves compression to Bun's native negotiation; Workers does not negotiate compression, so the cloudflare bridge ignores the flag).
+`WebSocketRouteOptions`: `{ protocols?: readonly string[]; perMessageDeflate?: boolean; allowedOrigins?: WebSocketOriginPolicy }` — subprotocols in server preference order (the first one the client also offered wins); permessage-deflate (RFC 7692) negotiated as no-context-takeover both ways (node adapter implements it; the bun bridge leaves compression to Bun's native negotiation; Workers does not negotiate compression, so the cloudflare bridge ignores the flag); `allowedOrigins` is the browser-origin gate (next section). `WebSocketOriginPolicy` is `readonly string[] | ((origin: string | null, ctx: Ctx) => boolean)`.
+
+## Origin validation
+
+Browsers send `Origin` on WebSocket handshakes and do not apply CORS to them, so an authenticated socket is cross-site reachable without a server-side check (cross-site WebSocket hijacking). Every upgrade passes `allowedOrigins`:
+
+- **Default — same-origin**: when `Origin` is present it must equal `ctx.url.origin`; requests with no `Origin` (non-browser clients) pass.
+- **Allowlist** (`readonly string[]`): exact origin matches pass; requests without `Origin` still pass.
+- **Predicate** (`(origin, ctx) => boolean`): decides every request and receives `null` when the header is absent, so it can reject non-browser clients too.
+
+The gate runs **after the app's middleware chain** — so `s200/trust-proxy` has already corrected `ctx.url` behind a TLS-terminating proxy — and **before the route's own middlewares**. A rejection throws `httpError(403, 'Forbidden')` through the app's error boundary (the default answer is `403 {"error":"Forbidden"}`, customizable with `onError`). The implicit-approval path is covered too: an app middleware that settles without calling `next()` never enters the route chain, so `resolveUpgrade` applies the same policy before approving the upgrade.
 
 `WsSocket` — the server side of one connection, plain function properties (no event-emitter object, no classes):
 
@@ -91,13 +101,14 @@ upgradeWebSocket(
 
 The exact semantics, mirroring HTTP dispatch:
 
-- **Order** — app middlewares first (prefix-scoped `use(app, '/ws', …)` groups included — scoping checks `ctx.url.pathname`), then the route's middlewares, in registration order; unwinding is reverse, exactly like an HTTP chain.
+- **Order** — app middlewares first (prefix-scoped `use(app, '/ws', …)` groups included — scoping checks `ctx.url.pathname`), then the origin gate and the route's middlewares, in registration order; unwinding is reverse, exactly like an HTTP chain. The origin gate sits after the app chain so `trustProxy` (registered app-level) can rewrite `ctx.url` before origins are compared.
+- **Origin rejection** — a cross-origin `Origin` fails the gate with a `403` `HttpError` through the error boundary; because the implicit-approval path re-applies the policy in `resolveUpgrade`, the gate holds even when an app middleware skips `next()`.
 - **Rejection** — any middleware writing `ctx.res`, returning a `Response`, or throwing rejects the upgrade; the client receives that HTTP response (a thrown `HttpError` maps to its status and `{ error }` envelope, anything else goes through the app's `onError`/`logError` policy — a silent custom `onError` falls back to the default mapping, since an upgrade has no fallback body). `setHeader`/`setHeaders` entries pending on the ctx ride the rejection response.
 - **Approval** — when the chain settles with `ctx.res` still `undefined`, the upgrade proceeds: the socket is the response. Middlewares observe `res: undefined` on unwind, and every `ctx.state` mutation rides into the handler's ctx (the same ctx object — `resolveUpgrade` hands it back to the adapter). A middleware that neither answers nor calls `next()` approves implicitly — call `next()` or answer, there is no third branch.
 - **The handler itself runs after approval**, outside the chain: errors it throws do not pass through the middlewares again (they surface through `socket.onError` + close 1011, the pre-existing behavior).
 - **A message callback that throws mid-dispatch gets the same containment on every adapter** — node, bun, and workerd all fan it out to `socket.onError` and close 1011 `'handler error'` instead of letting the error escape into the runtime's event delivery; callbacks registered after the throwing one are skipped.
 
-`resolveUpgrade(app, route, request, url, params)` is the shared decision helper every adapter calls — `WsUpgradeDecision` is `{ ok: true; ctx: Ctx }` or `{ ok: false; response: Response }`. It exists for adapter authors; applications get the same behavior from `serve` + `createUpgradeHandler` / `createBunWebSocketBridge` / `createCloudflareWebSocketBridge`. The same is true of the connection-phase helpers: `negotiateProtocol` runs the shared subprotocol rule, and `createWsSession` + `createWsSocket` + `runWsHandler` build each runtime's socket — an adapter supplies only its transport closures (node's RFC 6455 framing, bun's `ArrayBuffer`→view coercion, workerd's optional `ping`/`bufferedAmount`).
+`resolveUpgrade(app, route, request, url, params)` is the shared decision helper every adapter calls — `WsUpgradeDecision` is `{ ok: true; ctx: Ctx }` or `{ ok: false; response: Response }`. It enforces the route's origin policy on the implicit-approval path and turns middleware/error outcomes into the rejection response. It exists for adapter authors; applications get the same behavior from `serve` + `createUpgradeHandler` / `createBunWebSocketBridge` / `createCloudflareWebSocketBridge`. The same is true of the connection-phase helpers: `negotiateProtocol` runs the shared subprotocol rule, and `createWsSession` + `createWsSocket` + `runWsHandler` build each runtime's socket — an adapter supplies only its transport closures (node's RFC 6455 framing, bun's `ArrayBuffer`→view coercion, workerd's optional `ping`/`bufferedAmount`).
 
 ## Node (`s200/websocket/node`)
 

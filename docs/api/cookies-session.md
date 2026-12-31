@@ -33,10 +33,10 @@ const sid = await getSignedCookie(ctx, 'sid', SECRET);      // undefined unless 
 | `expires` | — | Absolute expiry → `Expires` (RFC 1123) |
 | `domain` / `path` | — / `'/'` | Scope |
 | `secure` / `httpOnly` | — / `false` | Cookie flags |
-| `sameSite` | — | `'strict' \| 'lax' \| 'none'` |
+| `sameSite` | — | `'strict' \| 'lax' \| 'none'`; `'none'` requires `secure: true` |
 | `partitioned` | — | Chrome CHIPS — emits the `Partitioned` attribute |
 
-Cookie names live in the RFC 6265 token alphabet (stricter than values); values are percent-decoded on read.
+`setCookie` validates the combination eagerly: `sameSite: 'none'` without `secure: true` throws before appending any header (browsers drop `SameSite=None` cookies that lack `Secure`, so the failure surfaces at the call site instead of silently losing the cookie in production). `setSignedCookie` inherits the same validation. Cookie names live in the RFC 6265 token alphabet (stricter than values); values are percent-decoded on read.
 
 ## Sessions (`s200/session`)
 
@@ -66,7 +66,7 @@ get(app, '/', (ctx) => {
 
 `SessionCookieOptions`: `{ name? ('s200.sid', signature partner `.sig`), maxAge? (86_400), httpOnly? (true), sameSite?, path?, secure?, domain? }`.
 
-`SessionStore`: `get(id)`, `set(id, data, ttlSeconds)`, `delete(id)` — each may return a value or a promise; `set` receives the TTL the cookie advertises so a shared store expires data together with its cookie.
+`SessionStore`: `get(id)`, `set(id, data, ttlSeconds)`, `delete(id)` — each may return a value or a promise; `set` receives the TTL the cookie advertises so a shared store expires data together with its cookie. Stores exchange fresh values, never aliases: the default in-process store `structuredClone`s on both write and read, so mutating nested objects returned by `session.get(...)` or retained after a `set` cannot reach stored state behind the session's back — matching JSON-backed stores that parse a fresh tree per read. Mutations made through the session object before the unwind are what persist.
 
 `Session` (hung on `ctx.state[key]`):
 

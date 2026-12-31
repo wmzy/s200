@@ -1,10 +1,11 @@
 import { describe, it } from 'vitest';
 
-import { createApp, get, handle, post, put } from '../src/app';
+import { createApp, get, handle, post, put, use } from '../src/app';
 import { httpError } from '../src/errors';
 import { describeApp, describeRoute } from '../src/meta';
 import { createMcpHandler, toolManifest } from '../src/mcp';
 import { json } from '../src/respond';
+import { trustProxy } from '../src/trust-proxy';
 
 /** The app under test: annotated CRUD routes plus one bare health check. */
 function mcpApp() {
@@ -191,6 +192,46 @@ describe('createMcpHandler (JSON-RPC surface)', () => {
     const body = (await res.json()) as { result: { content: { text: string }[] } };
     JSON.parse(body.result.content[0]?.text ?? '{}').should.deep.equal({
       origin: 'http://api.example.com',
+    });
+  });
+
+  it('honors an https inbound URL and trust-proxy forwarded headers on tools/call', async () => {
+    const app = createApp();
+    use(app, trustProxy({ hops: 1 }));
+    get(app, '/where', (ctx) => json(ctx, { origin: ctx.url.origin }));
+    describeRoute(app, 'GET', '/where', { summary: 'Echo origin' });
+    const handler = createMcpHandler(app);
+    const callWhere = (url: string, headers: Record<string, string>) =>
+      handler(
+        new Request(url, {
+          method: 'POST',
+          headers: {
+            ...headers,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 31,
+            method: 'tools/call',
+            params: { name: 'get_where', arguments: {} },
+          }),
+        })
+      );
+
+    const secure = await callWhere('https://api.example.com/mcp', { host: 'api.example.com' });
+    const secureBody = (await secure.json()) as { result: { content: { text: string }[] } };
+    JSON.parse(secureBody.result.content[0]?.text ?? '{}').should.deep.equal({
+      origin: 'https://api.example.com',
+    });
+
+    const proxied = await callWhere('http://internal/mcp', {
+      host: 'internal',
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'public.example',
+    });
+    const proxiedBody = (await proxied.json()) as { result: { content: { text: string }[] } };
+    JSON.parse(proxiedBody.result.content[0]?.text ?? '{}').should.deep.equal({
+      origin: 'https://public.example',
     });
   });
 

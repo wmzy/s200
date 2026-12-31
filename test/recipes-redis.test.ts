@@ -6,6 +6,7 @@ import { createApp, get, use } from '../src/app';
 import { rateLimit } from '../src/rate-limit';
 import { createSession, type Session } from '../src/session';
 import { request } from '../src/test';
+import { trustProxy } from '../src/trust-proxy';
 import {
   createRedisRateLimitStore,
   createRedisSessionStore,
@@ -159,6 +160,7 @@ describe('createRedisRateLimitStore', function () {
   it('keeps a window per key', async function () {
     const time = clock();
     const app = createApp();
+    use(app, trustProxy());
     use(
       app,
       rateLimit({

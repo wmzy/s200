@@ -11,8 +11,8 @@ use(app, async (ctx, next) => {
   await next();
   setCookie(ctx, 'theme', 'dark', { httpOnly: true, sameSite: 'lax', maxAge: 86400 });
 });
-await setSignedCookie(ctx, 'sid', userId, SECRET);          // + sid.sig HMAC 伙伴
-const sid = await getSignedCookie(ctx, 'sid', SECRET);      // 未验证通过则 undefined
+await setSignedCookie(ctx, 'sid', userId, SECRET);          // + sid.sig HMAC partner
+const sid = await getSignedCookie(ctx, 'sid', SECRET);      // undefined unless verified
 ```
 
 | 函数 | 含义 |
@@ -33,10 +33,10 @@ const sid = await getSignedCookie(ctx, 'sid', SECRET);      // 未验证通过�
 | `expires` | — | 绝对过期 → `Expires`（RFC 1123） |
 | `domain` / `path` | — / `'/'` | 作用域 |
 | `secure` / `httpOnly` | — / `false` | cookie 标志 |
-| `sameSite` | — | `'strict' \| 'lax' \| 'none'` |
+| `sameSite` | — | `'strict' \| 'lax' \| 'none'`；`'none'` 要求 `secure: true` |
 | `partitioned` | — | Chrome CHIPS —— 发出 `Partitioned` 属性 |
 
-Cookie 名遵循 RFC 6265 token 字母表（比值更严格）；值在读取时百分号解码。
+`setCookie` 会即时校验组合：`sameSite: 'none'` 且没有 `secure: true` 时在追加任何头之前抛错（浏览器会丢弃缺少 `Secure` 的 `SameSite=None` cookie，因此失败在调用处暴露，而不是在生产环境静默丢失 cookie）。`setSignedCookie` 继承同一校验。Cookie 名遵循 RFC 6265 token 字母表（比值更严格）；值在读取时百分号解码。
 
 ## 会话（`s200/session`）
 
@@ -49,7 +49,7 @@ const { middleware, close } = createSession({ secret: SECRET, cookie: { maxAge: 
 use(app, middleware);
 get(app, '/', (ctx) => {
   const session = ctx.state.session as Session;
-  session.set('user', 'alice');            // unwind 时持久化 + 签发 cookie
+  session.set('user', 'alice');            // persisted + cookie issued on unwind
   return json(ctx, { visits: session.get('visits') });
 });
 ```
@@ -66,7 +66,7 @@ get(app, '/', (ctx) => {
 
 `SessionCookieOptions`：`{ name?（'s200.sid'，签名伙伴 `.sig`）, maxAge?（86_400）, httpOnly?（true）, sameSite?, path?, secure?, domain? }`。
 
-`SessionStore`：`get(id)`、`set(id, data, ttlSeconds)`、`delete(id)` —— 各可返回值或 promise；`set` 收到 cookie 宣告的 TTL，使共享存储把数据与 cookie 一同过期。
+`SessionStore`：`get(id)`、`set(id, data, ttlSeconds)`、`delete(id)` —— 各可返回值或 promise；`set` 收到 cookie 宣告的 TTL，使共享存储把数据与 cookie 一同过期。存储交换的始终是全新值而非别名：默认进程内存储在写入与读取两侧都做 `structuredClone`，因此修改 `session.get(...)` 返回的嵌套对象或 `set` 之后仍持有的对象，无法在会话不知情时触及存储状态 —— 与每次读取都解析新树的 JSON 存储一致。经会话对象在 unwind 之前做出的修改才会持久化。
 
 `Session`（挂在 `ctx.state[key]`）：
 
@@ -93,9 +93,9 @@ const csrf = createCsrf({
 
 post(app, '/login', async (ctx) => {
   const session = ctx.state.session as Session;
-  await session.regenerate();   // 新 id，数据丢弃
-  session.set('user', 'alice'); // 登录升级本身
-  await csrf.issueToken(ctx);   // 绑定到新 id 的全新 token
+  await session.regenerate();   // fresh id, data dropped
+  session.set('user', 'alice'); // the upgrade itself
+  await csrf.issueToken(ctx);   // fresh token bound to the new id
   return json(ctx, { ok: true });
 });
 ```

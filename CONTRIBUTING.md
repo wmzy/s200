@@ -27,6 +27,8 @@ Verified against `package.json`:
 | `pnpm typecheck` | `tsc --noEmit` over the strict config (includes `test/`) |
 | `pnpm lint` / `pnpm lint:ci` | ESLint on `src` + `test` (`lint` auto-fixes, `lint:ci` doesn't) |
 | `pnpm check:paradigm` | Enforces the data + functions paradigm in `src/` (see below) |
+| `pnpm check:docs` | Bilingual docs parity — same paths under `docs/` and `docs/zh/`, byte-identical fenced code blocks, matching stability entry lists |
+| `pnpm check:exports` | Exports consistency — `package.json` `exports`/`main`/`module`/`types`/`bin` match `vite.config.mts` entries and `src/` files |
 | `pnpm verify:tree-shaking` | Asserts unused modules (e.g. body, static) are actually shaken out of a minimal bundle |
 | `pnpm size` | `size-limit` — byte budgets per package entry |
 | `pnpm attw` | `arethetypeswrong` — catches ESM/CJS type-resolution breaks |
@@ -57,7 +59,7 @@ The suite is large; running it indiscriminately wastes everyone's time.
 
 `main` is protected (no force pushes, no deletions). Required status checks are deliberately **not** enforced on the branch: the release flow (below) pushes `chore(release)` commits with the ephemeral `GITHUB_TOKEN`, which cannot bypass required checks — blocking it would break automated publishing. The gate that protects `npm` is the [release workflow](.github/workflows/release.yml) itself: it re-runs the build and tests before semantic-release publishes anything. The CI gate list — treat this as the definition of "green":
 
-- `pnpm lint:ci` · `pnpm check:paradigm` · `pnpm typecheck`
+- `pnpm lint:ci` · `pnpm check:paradigm` · `pnpm check:docs` · `pnpm check:exports` · `pnpm typecheck`
 - the test suite (with the same worker cap as CI) plus the router bench regression gate and `pnpm smoke` (node + bun, plus the example workspaces)
 - `pnpm build` · `pnpm docs:build` · `pnpm lint:pkg` · `pnpm attw` · `pnpm verify:tree-shaking` · `pnpm size`
 - the floor job (Node 20.3/24 runtime smoke) and the cloudflare workerd gate
@@ -87,7 +89,7 @@ Writing a battery (or a middleware) end to end — gates, unwind stampers, type 
 
 - `docs/` is the **English source of truth**; `docs/zh/` mirrors it with the same path structure.
 - Edit the source, never the rendered layout: `docs-site/**` contains `@include` stubs that pull the Markdown in verbatim — **do not edit `docs-site/`**; changes there are wiring, owned by the integrator.
-- Code blocks are **byte-identical** between `en` and `zh`; only prose is translated. Numbers, URLs, and identifiers are exact — no reformatting in translation.
+- Code blocks are **byte-identical** between `en` and `zh`; only prose is translated. `pnpm check:docs` enforces path parity, byte-identical fenced blocks, and matching stability entry lists. Numbers, URLs, and identifiers are exact — no reformatting in translation.
 - zh headings whose text differs from the English equivalent need an explicit `{#anchor}` when other pages link to that anchor (VitePress slugifies CJK headings differently). `pnpm docs:build` dead-link checking is the final gate for both languages.
 - New pages under `docs/` need a `docs-site/` stub + sidebar wiring to appear on the site — note that in your PR if you add one.
 
@@ -97,12 +99,13 @@ Before you open the PR, from a clean working tree:
 
 - [ ] `pnpm lint:ci` and `pnpm typecheck` pass (typecheck covers `test/` too)
 - [ ] `pnpm check:paradigm` passes (any `src/` change)
+- [ ] `pnpm check:exports` passes (anything touching entries or `package.json`)
 - [ ] Scoped tests for the modules you touched pass: `pnpm vitest run test/<your-files>.test.ts --maxWorkers=2` (or `--changed`)
 - [ ] `pnpm build` succeeds (new entries need `vite.config.mts` wiring — call that out in the PR)
 - [ ] `pnpm verify:tree-shaking` passes (new modules)
 - [ ] `pnpm size` run against a fresh build; budgets adjusted **upward honestly** where grown
 - [ ] `pnpm attw` passes (anything touching `exports` or build output)
-- [ ] Docs updated in **both** `docs/` and `docs/zh/` (code blocks byte-identical); `pnpm docs:build` passes
+- [ ] Docs updated in **both** `docs/` and `docs/zh/` (code blocks byte-identical); `pnpm check:docs` and `pnpm docs:build` pass
 - [ ] Conventional-commit PR title (`feat:`, `fix:`, `docs:`, …)
 
 Bugs and feature ideas go to [GitHub Issues](https://github.com/wmzy/s200/issues); usage questions to [GitHub Discussions](https://github.com/wmzy/s200/discussions); vulnerability reports to the [security policy](SECURITY.md) channel — never a public issue.

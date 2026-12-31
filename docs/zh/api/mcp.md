@@ -43,7 +43,7 @@ schema 经 `toJsonSchema`（`s200/serialize`）转换 —— 与 OpenAPI 发射�
 ```ts
 import { createMcpHandler } from 's200/mcp';
 const mcpHandler = createMcpHandler(app, { serverInfo: { name: 'Users API', version: '1.0.0' } });
-post(app, '/mcp', (ctx) => mcpHandler(ctx.req));   // 像任何路由一样挂载
+post(app, '/mcp', (ctx) => mcpHandler(ctx.req));   // mount it like any route
 ```
 
 `createMcpHandler(app, options?)` → `(request: Request) => Promise<Response>` —— 仅接受 POST（其余一律 `405` + `Allow: POST`），最小的无状态服务器。`options.serverInfo` 默认取 `describeApp` 的 `title`/`version`，再退到 `'s200'`/`'1.0.0'`；`options.includeUnannotated` 透传给 `toolManifest`。
@@ -54,7 +54,7 @@ JSON-RPC 面：
 | --- | --- |
 | `initialize` | 客户端的 `protocolVersion` 属于受支持版本时原样回显，否则回最新的受支持版本；附带 `capabilities: { tools: {} }` 与 `serverInfo` |
 | `tools/list` | 清单的 `tools`，不分页 |
-| `tools/call` | 用 `params.name` 反查清单，重建该路由的请求 —— authority 取自入站 `Host` 头并经共享的 `safeAuthority` 门（`ctx.url.origin` 应答部署主机，与直接 HTTP 请求完全一致）、路径由参数填充（逐段 percent 编码；通配值逐片编码，`/` 保持段分隔符 —— 与 s200/client 同一策略）、声明的 query 名收进 query 串（数组重复键）、body 标注的键从扁平参数中取回并作为 JSON 发送 —— 再经 `handle` 运行。应答为 `{ content: [{ type: 'text', text }], isError: status >= 400 }` |
+| `tools/call` | 用 `params.name` 反查清单，重建该路由的请求 —— scheme 保留自入站 `request.url`（因此 TLS 终止适配器/worker 保持 `https`）、authority 取自入站 `Host` 头并经共享的 `safeAuthority` 门（`ctx.url.origin` 应答部署主机，与直接 HTTP 请求完全一致）、入站 `x-forwarded-*` 头转发给这次调用（因此已注册的 `s200/trust-proxy` 会像直接请求一样改写 `ctx.url`）、路径由参数填充（逐段 percent 编码；通配值逐片编码，`/` 保持段分隔符 —— 与 s200/client 同一策略）、声明的 query 名收进 query 串（数组重复键）、body 标注的键从扁平参数中取回并作为 JSON 发送 —— 再经 `handle` 运行。应答为 `{ content: [{ type: 'text', text }], isError: status >= 400 }` |
 | 通知（无 `id`） | `202 Accepted`，空 body |
 | 其他 | `-32601` Method not found |
 

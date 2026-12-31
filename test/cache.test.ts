@@ -153,6 +153,40 @@ describe('cache', () => {
     runs.should.equal(4);
   });
 
+  it('treats cookie-bearing requests as private unless cacheCookies opts in', async () => {
+    let runs = 0;
+    const app = createApp();
+    use(app, cache());
+    get(app, '/profile', () => {
+      runs += 1;
+      return new Response(String(runs));
+    });
+    const cookie = { headers: { cookie: 'sid=alice' } };
+
+    await handle(app, new Request('http://localhost/profile', cookie));
+    await handle(app, new Request('http://localhost/profile', cookie));
+    runs.should.equal(2);
+
+    let optedRuns = 0;
+    const opted = createApp();
+    use(opted, cache({ cacheCookies: true }));
+    get(opted, '/public', () => {
+      optedRuns += 1;
+      return new Response(String(optedRuns));
+    });
+    await handle(opted, new Request('http://localhost/public', cookie));
+    await handle(opted, new Request('http://localhost/public', cookie));
+    optedRuns.should.equal(1);
+    // Authorization stays private regardless of cacheCookies.
+    await handle(
+      opted,
+      new Request('http://localhost/public', {
+        headers: { cookie: 'sid=alice', authorization: 'Bearer t' },
+      })
+    );
+    optedRuns.should.equal(2);
+  });
+
   it('evicts the oldest entry beyond max and clones before storing', async () => {
     let runs = 0;
     const app = createApp();

@@ -3,6 +3,7 @@ import { describe, it } from 'vitest';
 import { createApp, use } from '../src/app';
 import { httpError } from '../src/errors';
 import { setHeader } from '../src/respond';
+import { trustProxy } from '../src/trust-proxy';
 import {
   asError,
   decideUpgrade,
@@ -406,5 +407,143 @@ describe('websocket decideUpgrade (the adapters\' shared chain)', () => {
     // Handler-thrown values keep their stringified message.
     asError('plain').message.should.equal('plain');
     asError(42).message.should.equal('42');
+  });
+});
+
+describe('websocket Origin gate', () => {
+  const upgrade = async (
+    app: ReturnType<typeof createApp>,
+    request: Request,
+    path = '/ws'
+  ): Promise<ReturnType<typeof resolveUpgrade>> => {
+    const matched = matchWebSocket(app, path)!;
+    const url = new URL(request.url);
+    return resolveUpgrade(app, matched.route, request, url, matched.params);
+  };
+
+  it('defaults to same-origin and rejects a cross-origin browser handshake', async () => {
+    const app = createApp();
+    let ran = 0;
+    upgradeWebSocket(
+      app,
+      '/ws',
+      async (_ctx, next) => {
+        ran += 1;
+        await next();
+      },
+      () => undefined
+    );
+
+    const cross = await upgrade(
+      app,
+      new Request('http://api.example/ws', { headers: { origin: 'http://evil.example' } })
+    );
+    cross.ok.should.be.false;
+    if (!cross.ok) {
+      cross.response.status.should.equal(403);
+      (await cross.response.json()).should.deep.equal({ error: 'Forbidden' });
+    }
+    ran.should.equal(0);
+
+    const same = await upgrade(
+      app,
+      new Request('http://api.example/ws', { headers: { origin: 'http://api.example' } })
+    );
+    same.ok.should.be.true;
+    ran.should.equal(1);
+  });
+
+  it('lets non-browser clients without Origin through by default', async () => {
+    const app = createApp();
+    upgradeWebSocket(app, '/ws', () => undefined);
+    const decision = await upgrade(app, new Request('http://api.example/ws'));
+    decision.ok.should.be.true;
+  });
+
+  it('allows listed origins, still admits origin-less requests, rejects the rest', async () => {
+    const app = createApp();
+    upgradeWebSocket(app, '/ws', () => undefined, {
+      allowedOrigins: ['https://app.example', 'https://admin.example'],
+    });
+    (await upgrade(app, new Request('http://api.example/ws', { headers: { origin: 'https://app.example' } })))
+      .ok.should.be.true;
+    (await upgrade(app, new Request('http://api.example/ws', { headers: { origin: 'https://admin.example' } })))
+      .ok.should.be.true;
+    (await upgrade(app, new Request('http://api.example/ws'))).ok.should.be.true;
+    const rejected = await upgrade(
+      app,
+      new Request('http://api.example/ws', { headers: { origin: 'https://evil.example' } })
+    );
+    rejected.ok.should.be.false;
+    if (!rejected.ok) rejected.response.status.should.equal(403);
+  });
+
+  it('passes null to a predicate for origin-less requests and its ctx', async () => {
+    const app = createApp();
+    const seen: (string | null)[] = [];
+    upgradeWebSocket(app, '/ws', () => undefined, {
+      allowedOrigins: (origin, ctx) => {
+        seen.push(origin);
+        return origin === 'https://ok.example' || ctx.state.allow === true;
+      },
+    });
+    const allowed = await upgrade(
+      app,
+      new Request('http://api.example/ws', { headers: { origin: 'https://ok.example' } })
+    );
+    allowed.ok.should.be.true;
+    const blocked = await upgrade(app, new Request('http://api.example/ws'));
+    blocked.ok.should.be.false;
+    if (!blocked.ok) blocked.response.status.should.equal(403);
+    seen.should.deep.equal(['https://ok.example', null]);
+  });
+
+  it('uses trust-proxy-corrected URL origin for default same-origin checks', async () => {
+    const app = createApp();
+    use(app, trustProxy({ hops: 1 }));
+    upgradeWebSocket(app, '/ws', () => undefined);
+    const decision = await upgrade(
+      app,
+      new Request('http://internal:3000/ws', {
+        headers: {
+          origin: 'https://public.example',
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'public.example',
+        },
+      })
+    );
+    decision.ok.should.be.true;
+    if (decision.ok) {
+      decision.ctx.url.origin.should.equal('https://public.example');
+    }
+  });
+
+  it('still enforces the gate when an app middleware approves implicitly', async () => {
+    const app = createApp();
+    // Settles without next(): the route chain (and its gate) never runs.
+    use(app, () => undefined);
+    upgradeWebSocket(app, '/ws', () => undefined);
+    const rejected = await upgrade(
+      app,
+      new Request('http://api.example/ws', { headers: { origin: 'https://evil.example' } })
+    );
+    rejected.ok.should.be.false;
+    if (!rejected.ok) rejected.response.status.should.equal(403);
+    const allowed = await upgrade(
+      app,
+      new Request('http://api.example/ws', { headers: { origin: 'http://api.example' } })
+    );
+    allowed.ok.should.be.true;
+  });
+
+  it('applies the same gate through decideUpgrade (shared adapter path)', async () => {
+    const app = createApp();
+    upgradeWebSocket(app, '/ws', () => undefined);
+    const outcome = (await decideUpgrade(
+      app,
+      new Request('http://api.example/ws', { headers: { origin: 'https://evil.example' } })
+    ))!;
+    outcome.ok.should.be.false;
+    if (!outcome.ok) outcome.response.status.should.equal(403);
   });
 });

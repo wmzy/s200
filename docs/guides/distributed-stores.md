@@ -105,7 +105,7 @@ return { count, ttl }
 
 If edge bursting matters at your limits, shrink `windowMs` proportionally (a 30s window at half the limit approximates a 60s sliding budget), or graduate the script to a sorted-set window (`ZREMRANGEBYSCORE` + `ZADD` + `ZCARD` + `PEXPIRE`, still one EVAL) — the store contract takes any implementation that reports an honest `{ count, retryAt }`.
 
-**Keys and prefixes.** The key is whatever the battery's `key` option produces (first `x-forwarded-for` hop by default — meaningful only behind a proxy that overwrites it), prefixed `s200:rl:`. Several apps sharing one Redis should pass distinct prefixes: `createRedisRateLimitStore(redis, 'api-a:rl:')`.
+**Keys and prefixes.** The key is whatever the battery's `key` option produces (the trusted `state.proxy.clientIp` when `s200/trust-proxy` ran earlier, `'unknown'` otherwise — never a raw `x-forwarded-for` header), prefixed `s200:rl:`. Several apps sharing one Redis should pass distinct prefixes: `createRedisRateLimitStore(redis, 'api-a:rl:')`.
 
 ## Sessions: records that die with their cookies
 

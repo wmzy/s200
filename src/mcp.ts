@@ -282,7 +282,9 @@ function invocationRequest(
   route: Route,
   meta: RouteMeta | undefined,
   args: Record<string, unknown>,
-  authority: string
+  authority: string,
+  scheme: 'http' | 'https',
+  forwardedHeaders: [string, string][]
 ): Request | undefined {
   const filled = fillPath(route.segments, (name) => {
     const value = args[name];
@@ -305,8 +307,9 @@ function invocationRequest(
   // adapter follows — so `ctx.url.origin` under `tools/call` matches the
   // deployment host instead of always answering `http://localhost`.
   const qs = search.toString();
-  const url = qs === '' ? `http://${authority}${filled}` : `http://${authority}${filled}?${qs}`;
-  const headers = new Headers();
+  const url =
+    qs === '' ? `${scheme}://${authority}${filled}` : `${scheme}://${authority}${filled}?${qs}`;
+  const headers = new Headers(forwardedHeaders);
   let body: string | undefined;
   if (meta?.body !== undefined && method !== 'GET' && method !== 'HEAD') {
     headers.set('content-type', 'application/json');
@@ -436,11 +439,25 @@ export function createMcpHandler(
         if (route === undefined) {
           return rpcError(id, INVALID_PARAMS, `Unknown tool: ${params.name}`);
         }
+        // Preserve the inbound scheme (TLS-terminating adapters/workers
+        // report https in request.url) and pass x-forwarded-* headers
+        // through so a registered `s200/trust-proxy` rewrites ctx.url
+        // exactly as it does on the direct HTTP request.
+        const inbound = new URL(request.url);
+        const scheme = inbound.protocol === 'https:' ? 'https' : 'http';
+        const forwardedHeaders: [string, string][] = [];
+        request.headers.forEach((value, key) => {
+          if (key.startsWith('x-forwarded-')) {
+            forwardedHeaders.push([key, value]);
+          }
+        });
         const invocation = invocationRequest(
           route,
           getRouteMeta(route),
           args,
-          safeAuthority(request.headers.get('host') ?? undefined)
+          safeAuthority(request.headers.get('host') ?? undefined),
+          scheme,
+          forwardedHeaders
         );
         if (invocation === undefined) {
           return rpcError(

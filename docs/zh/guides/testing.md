@@ -13,7 +13,7 @@ s200 的分发是一个函数——`handle(app, request)`——这本身就是�
 ```ts
 import { request, testClient, probeApp } from 's200/test';
 
-const res = await request(app, '/users/1');       // 相对字符串对 http://s200.test 解析
+const res = await request(app, '/users/1');       // relative strings resolve against http://s200.test
 const rows = await probeApp(app);                 // [{ method: 'GET', pattern: '/users/:id', status: 200, ok: true }, …]
 ```
 
@@ -32,7 +32,7 @@ import { request } from 's200/test';
 
 const SECRET = 'test-secret';
 const app = createApp();
-use(app, logger());                               // 生产中间件，测试里同样在
+use(app, logger());                               // production middleware, in the test too
 
 post(app, '/login', async (ctx) => {
   const { user } = await readJson<{ user: string }>(ctx);
@@ -93,7 +93,7 @@ it('names every invalid path', async () => {
 ```ts
 const res = await request(app, '/events');
 expect(res.headers.get('content-type')).toBe('text/event-stream');
-const text = await res.text();                    // 排干泵：'data: 1\n\ndata: 2\n\n…'
+const text = await res.text();                    // drains the pump: 'data: 1\n\ndata: 2\n\n…'
 ```
 
 **上传。** 构建 `FormData` 作为 `init.body` 传入——不需要手工合成 multipart 线上格式。原始流式 body（用手造源测 `streamForm` gate）经带 `duplex: 'half'` 的 `new Request`，再 `request(app, req)`：

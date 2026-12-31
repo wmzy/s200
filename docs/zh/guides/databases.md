@@ -13,7 +13,7 @@ import { Pool } from 'pg';
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
 export const withDb = withState<{ db: Pool }>(async (ctx, next) => {
-  ctx.state.db = pool;                 // 一次写入，在下方任何东西运行之前
+  ctx.state.db = pool;                 // one write, before anything below runs
   await next();
 });
 
@@ -59,7 +59,7 @@ get(app, '/users/:id', async (ctx) => {
   const { rows } = await ctx.state.db.query({
     text: 'select id, name, email from users where id = $1',
     values: [ctx.params.id],
-    signal: ctx.signal,               // 随连接一起中止
+    signal: ctx.signal,               // aborts with the connection
   });
   if (rows.length === 0) throw httpError(404, `No user ${ctx.params.id}`);
   return json(ctx, rows[0]);
@@ -101,7 +101,7 @@ post(app, '/users', jsonBody(parseUser), async (ctx) => {
     }), { status: 201 });
   } catch (error) {
     if (isUniqueViolation(error)) throw httpError(409, 'email already registered');
-    throw error;                      // 错误边界映射其余的
+    throw error;                      // the error boundary maps the rest
   }
 });
 ```

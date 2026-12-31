@@ -1,6 +1,7 @@
 {
   "name": "s200",
   "version": "0.0.0-development",
+  "type": "module",
   "description": "Data + functions server framework on the Web Standard: koa-style onion middleware, hono-style multi-runtime portability, replaceable modules, fully tree-shakable. Zero dependencies at the core (s200/events adds @for-fun/event-emitter).",
   "main": "dist/index.cjs",
   "module": "dist/index.mjs",
@@ -635,6 +636,8 @@
     "bench:memory": "pnpm build && node scripts/bench-memory.mjs",
     "verify:tree-shaking": "node scripts/verify-tree-shaking.mjs",
     "check:paradigm": "node scripts/check-paradigm.mjs",
+    "check:docs": "node scripts/check-docs-parity.mjs",
+    "check:exports": "node scripts/check-exports.mjs",
     "smoke": "node scripts/smoke.mjs && node scripts/smoke-dev.mjs && bun scripts/smoke.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -779,7 +782,7 @@
       "name": "mcp battery (min+gz)",
       "path": "dist/mcp.mjs",
       "gzip": true,
-      "limit": "5.82 KB"
+      "limit": "5.92 KB"
     },
     {
       "name": "openapi battery: meta + openapi (min+gz)",

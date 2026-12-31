@@ -21,14 +21,20 @@ import type { TrustProxyState } from './trust-proxy';
 import { assertPositive } from './assert';
 import { httpError, retryAfterSeconds } from './errors';
 import { dropExpired, pushSlidingTimestamps } from './bounded-collections';
-import { splitList } from './raw-headers';
 
 export type RateLimitOptions = {
   /** Window length in milliseconds; default 60_000. */
   readonly windowMs?: number;
   /** Requests allowed per window per key; default 60. */
   readonly limit?: number;
-  /** Identity selector; default: first `x-forwarded-for` hop. */
+  /**
+   * Identity selector; default: the trusted `state.proxy.clientIp` when
+   * `s200/trust-proxy` ran earlier in the chain, else `'unknown'`. The
+   * default never reads `X-Forwarded-For` directly — a header the client
+   * can write is not an identity. Direct deployments must pass `key`
+   * (e.g. derived from a trusted proxy header) or register `trustProxy`
+   * before this gate.
+   */
   readonly key?: (ctx: Ctx) => string;
   /**
    * Skip predicate: `true` and this request is neither counted nor
@@ -118,18 +124,14 @@ function memoryStore(): RateLimitStore {
 }
 
 function defaultKey(ctx: Ctx): string {
-  // When trust-proxy ran earlier in the chain, its right-to-left pick at
-  // the configured hop depth is the trusted client address — prefer it:
-  // the leftmost XFF entry is client-writable, so keying on it lets a
-  // spoofed header mint a fresh bucket per request and wash the limit.
+  // Only the trusted client address `s200/trust-proxy` derived is used as
+  // a key. Never read a raw forwarded header here: the leftmost
+  // X-Forwarded-For entry is client-writable, so keying on it without the
+  // trust-proxy gate lets a spoofed header mint a fresh bucket per request
+  // and wash the limit. Without trust-proxy every request shares one
+  // fail-closed bucket until the app supplies `key`.
   const trusted = (ctx.state as TrustProxyState).proxy?.clientIp;
-  if (trusted !== undefined && trusted !== '') {
-    return trusted;
-  }
-  // splitList (raw-headers) trims and drops empty segments — the same
-  // parse trust-proxy applies to this header — so 'unknown' only remains
-  // for a request with no usable forwarding entry at all.
-  return splitList(ctx.req.headers.get('x-forwarded-for') ?? '')[0] ?? 'unknown';
+  return trusted !== undefined && trusted !== '' ? trusted : 'unknown';
 }
 
 /**
@@ -138,12 +140,13 @@ function defaultKey(ctx: Ctx): string {
  * seconds until the oldest blocking hit expires, + IETF `RateLimit-*`
  * headers) into the error boundary, and `next()` is never called.
  *
- * The default key prefers the trusted client address `s200/trust-proxy`
+ * The default key is the trusted client address `s200/trust-proxy`
  * derived (when that middleware is registered before this gate), and
- * otherwise trusts the leftmost `x-forwarded-for` entry — only meaningful
- * behind a proxy that overwrites it. Any deployment reachable directly
- * MUST pass `key` (e.g. derived from a reverse proxy's client-address
- * header).
+ * otherwise the shared `'unknown'` bucket — `X-Forwarded-For` is never
+ * trusted on its own. Any deployment reachable directly MUST pass `key`
+ * (e.g. derived from a reverse proxy's client-address header) or register
+ * `trustProxy` before this gate; without one of those every client shares
+ * one limit.
  */
 export function rateLimit(options: RateLimitOptions = {}): Middleware {
   const windowMs = options.windowMs ?? 60_000;

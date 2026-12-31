@@ -86,6 +86,8 @@ pnpm test                  # vitest single run (add --maxWorkers=4 to cap concur
 pnpm start                 # vitest watch
 pnpm lint / lint:ci
 pnpm check:paradigm        # enforces data + functions (no class/this/new/extends in src)
+pnpm check:docs            # bilingual docs parity (paths, code blocks, stability entries)
+pnpm check:exports         # package.json exports ↔ vite entries consistency
 pnpm verify:tree-shaking   # asserts unused modules are shaken from a minimal bundle
 pnpm smoke                 # runs scripts/smoke.mjs under node AND bun
 pnpm bench                 # router dispatch micro-benchmark (ROUTES/ITERATIONS env)

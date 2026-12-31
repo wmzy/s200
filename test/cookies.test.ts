@@ -93,6 +93,31 @@ describe('setCookie', function () {
     message.should.match(/no response written yet/);
   });
 
+  it('rejects SameSite=None without Secure, and emits it with Secure', function () {
+    const makeCtx = (): Ctx => ({
+      req: new Request('http://localhost/'),
+      url: new URL('http://localhost/'),
+      params: {},
+      query: new URLSearchParams(),
+      state: {},
+      signal: neverSignal(),
+      route: undefined,
+      res: new Response('ok'),
+    });
+    (() => setCookie(makeCtx(), 'sid', 'v', { sameSite: 'none' })).should.throw(
+      /sameSite 'none' requires secure: true/
+    );
+    (() => setCookie(makeCtx(), 'sid', 'v', { sameSite: 'none', secure: false })).should.throw(
+      /requires secure: true/
+    );
+
+    const ctx = makeCtx();
+    setCookie(ctx, 'sid', 'v', { sameSite: 'none', secure: true, partitioned: true });
+    (ctx.res?.headers.get('set-cookie') ?? '').should.equal(
+      'sid=v; Path=/; Secure; SameSite=None; Partitioned'
+    );
+  });
+
   it('rejects non-token cookie names', function () {
     const ctx = {
       req: new Request('http://localhost/'),

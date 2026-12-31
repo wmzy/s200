@@ -59,7 +59,7 @@ s200 与 Hono 处于同一空间——Web 标准 `Request`/`Response`、多运�
 
 ```ts
 get(app, '/users/:id', (ctx) => json(ctx, { id: ctx.params.id }));
-// ctx.params.id: string —— 推导得出
+// ctx.params.id: string — inferred
 ```
 
 **校验（hono/zod-validator 风格）：**

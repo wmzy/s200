@@ -11,7 +11,7 @@ use(app, cache({ ttl: 60, max: 1000 }));
 use(app, cache({ store: redisCacheStore }));   // shared store across instances
 ```
 
-Safe by default: only `GET` responses with status 200 and a body are stored; responses carrying `Set-Cookie` are never cached (a cached session cookie is a session leak), requests carrying `Authorization` are never served, and request `Cache-Control: no-cache` forces a revalidation pass. The body is cloned before storing, so the response delivered to the storing request is untouched.
+Safe by default: only `GET` responses with status 200 and a body are stored; responses carrying `Set-Cookie` are never cached (a cached session cookie is a session leak), requests carrying `Authorization` or `Cookie` are never served from the cache or stored (`cacheCookies: true` opts cookie-bearing requests in — only when responses are public and independent of cookies, or when `key` includes the cookie identity), and request `Cache-Control: no-cache` forces a revalidation pass. Responses carrying `Vary` or `Cache-Control: no-store` are not stored. The body is cloned before storing, so the response delivered to the storing request is untouched.
 
 `CacheOptions`:
 
@@ -23,6 +23,7 @@ Safe by default: only `GET` responses with status 200 and a body are stored; res
 | `methods` | `['GET']` | Methods served from the cache |
 | `key` | `` `${method} ${pathname}${search}` `` | Custom cache key `(ctx) => string` |
 | `skip` | — | Extra skip predicate (runs before every lookup and store) |
+| `cacheCookies` | `false` | Opt in to serving/storing requests that carry a `Cookie` header (skipped by default, like `Authorization`); only safe when responses are public and independent of cookies, or the `key` includes cookie identity |
 | `store` | bounded in-memory Map, refresh-on-hit | `CacheStore` (below) — shared cache across instances |
 | `now` | `Date.now` | Clock override (tests, deterministic replays) — ms epoch, drives the expiry check on every read and the stored refresh deadline |
 

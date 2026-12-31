@@ -14,7 +14,9 @@
  * Patterns use the router's segment syntax (`:param`, terminal `*rest`);
  * matching is strict and first registration wins, exactly like HTTP
  * routes. The app's own middleware chain and the route's middlewares run
- * before the handshake completes — see {@link resolveUpgrade}.
+ * before the handshake completes — see {@link resolveUpgrade} — and a
+ * browser `Origin` gate (default same-origin) runs ahead of the route's
+ * middlewares.
  *
  * @module
  */
@@ -24,7 +26,7 @@ import type { Ctx, Middleware, Params, Segment, State } from './types';
 
 import { mapError } from './error-map';
 import { compose } from './compose';
-import { toErrorResponse } from './errors';
+import { httpError, toErrorResponse } from './errors';
 import { splitList } from './raw-headers';
 import { drainPendingHeaders } from './respond';
 import { createSegments, matchSegments } from './router';
@@ -75,6 +77,10 @@ export type WsSocket = {
  * context (`params`, `query`, `url`, `req` from the upgrade request). */
 export type WebSocketHandler = (socket: WsSocket, ctx: Ctx) => void | Promise<void>;
 
+export type WebSocketOriginPolicy =
+  | readonly string[]
+  | ((origin: string | null, ctx: Ctx) => boolean);
+
 export type WebSocketRouteOptions = {
   /** Subprotocols the route speaks, in server preference order — the
    * first one the client also offered wins the negotiation. */
@@ -86,6 +92,24 @@ export type WebSocketRouteOptions = {
    * bridge leaves compression to Bun's native negotiation.
    */
   readonly perMessageDeflate?: boolean;
+  /**
+   * Browser-origin gate for the upgrade handshake (cross-site WebSocket
+   * hijacking defense). Browsers send `Origin` on WebSocket handshakes
+   * and do not apply CORS to them, so an authenticated socket is
+   * cross-site reachable without this check.
+   *
+   * Default: same-origin — an `Origin` header must equal the request's
+   * `ctx.url.origin`; requests without `Origin` (non-browser clients)
+   * pass. An array allows those exact origins (still letting origin-less
+   * requests through). A predicate decides every request itself,
+   * receiving `null` when the header is absent.
+   *
+   * The gate runs after the app's middleware chain (so
+   * `s200/trust-proxy` has already corrected `ctx.url` behind a
+   * TLS-terminating proxy) and before the route's middlewares; a
+   * rejection throws a 403 `HttpError` through the app's error boundary.
+   */
+  readonly allowedOrigins?: WebSocketOriginPolicy;
 };
 
 /** One registered WebSocket route: pattern, parsed segments, middlewares,
@@ -99,6 +123,7 @@ export type WebSocketRoute = {
   readonly handler: WebSocketHandler;
   readonly protocols?: readonly string[];
   readonly perMessageDeflate?: boolean;
+  readonly allowedOrigins?: WebSocketOriginPolicy;
 };
 
 /** A matched WebSocket route plus the captured path params. */
@@ -117,8 +142,9 @@ const registry = new WeakMap<App, WebSocketRoute[]>();
  * segments; first registration wins, like HTTP routes), optionally with
  * route-scoped middlewares ahead of the handler — the same
  * `...middlewares, handler` shape as the HTTP registrars. Options declare
- * the route's subprotocols (server preference order) and whether the node
- * adapter may negotiate permessage-deflate. Returns the app.
+ * the route's subprotocols (server preference order), whether the node
+ * adapter may negotiate permessage-deflate, and the browser-origin gate
+ * (`allowedOrigins`, default same-origin). Returns the app.
  */
 export function upgradeWebSocket<
   S extends State = State,
@@ -178,6 +204,9 @@ export function upgradeWebSocket(
       ? { protocols: options.protocols }
       : {}),
     ...(options.perMessageDeflate === true ? { perMessageDeflate: true } : {}),
+    ...(options.allowedOrigins !== undefined
+      ? { allowedOrigins: options.allowedOrigins }
+      : {}),
   };
   if (list === undefined) {
     registry.set(app, [route]);
@@ -282,12 +311,58 @@ function wsAppChain(app: App): ReturnType<typeof compose> {
   return chain;
 }
 
+// Request contexts whose route origin gate already ran (allowed). A
+// middleware chain can settle without calling next() — the implicit
+// approval — so the gate's result cannot be its only enforcement point;
+// resolveUpgrade consults this set and enforces on the approved path when
+// the gate never ran.
+const originChecked = new WeakSet<Ctx>();
+
+/** Applies the route's origin policy to one upgrade context: returns
+ * `true` for an allowed origin, `false` for a rejected one. The default
+ * is same-origin; a missing `Origin` passes the default and allowlists
+ * (non-browser clients) and reaches a predicate as `null`. */
+function originAllowed(route: WebSocketRoute, ctx: Ctx): boolean {
+  const policy = route.allowedOrigins;
+  const origin = ctx.req.headers.get('origin');
+  if (origin === null) {
+    return typeof policy === 'function' ? policy(null, ctx) : true;
+  }
+  if (policy === undefined) {
+    return origin === ctx.url.origin;
+  }
+  if (typeof policy === 'function') {
+    return policy(origin, ctx);
+  }
+  return policy.includes(origin);
+}
+
+/**
+ * The browser-origin gate every upgrade passes before route middlewares.
+ * It sits at the head of the route chain (after the app chain has run) so
+ * `s200/trust-proxy` has already rewritten `ctx.url` for deployments
+ * behind a TLS-terminating proxy. Rejections take the app's error
+ * boundary like any other thrown `HttpError`.
+ */
+function originGate(route: WebSocketRoute): Middleware {
+  return async (ctx, next) => {
+    if (!originAllowed(route, ctx)) {
+      throw httpError(403, 'Forbidden');
+    }
+    originChecked.add(ctx);
+    await next();
+  };
+}
+
 function wsRouteChain(route: WebSocketRoute): ReturnType<typeof compose> {
   const cached = wsRouteChainCache.get(route);
   if (cached !== undefined) {
     return cached;
   }
-  const chain = compose(route.middlewares.map(adoptsReturns));
+  const chain = compose([
+    originGate(route),
+    ...route.middlewares.map(adoptsReturns),
+  ]);
   wsRouteChainCache.set(route, chain);
   return chain;
 }
@@ -323,6 +398,17 @@ export async function resolveUpgrade(
   try {
     await compose([wsAppChain(app), wsRouteChain(route)])(ctx);
   } catch (error) {
+    await mapError(app, ctx, error);
+    if (ctx.res === undefined) {
+      ctx.res = toErrorResponse(error);
+    }
+  }
+  // A middleware that settled without calling next() approves implicitly
+  // and skips the route chain entirely — including the origin gate at its
+  // head. Enforce the route policy here too (once; the WeakSet keeps the
+  // predicate from running twice on normal chains).
+  if (ctx.res === undefined && !originChecked.has(ctx) && !originAllowed(route, ctx)) {
+    const error = httpError(403, 'Forbidden');
     await mapError(app, ctx, error);
     if (ctx.res === undefined) {
       ctx.res = toErrorResponse(error);

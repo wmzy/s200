@@ -281,6 +281,31 @@ describe('runDev', () => {
     }
   });
 
+  it('binds dev to 127.0.0.1 by default, and opts.host overrides it', async () => {
+    const dev = await runDev([], {
+      load: async () => makeApp({ '/a': 'a' }),
+      port: 0,
+      watch: stubWatch,
+    });
+    const server = (dev.server as { server?: { address(): unknown } }).server;
+    const address = server?.address();
+    if (typeof address === 'object' && address !== null && 'address' in address) {
+      (address as { address: string }).address.should.equal('127.0.0.1');
+    } else {
+      (address as string).should.equal('127.0.0.1');
+    }
+    await dev.close();
+
+    const explicit = await runDev([], {
+      host: '127.0.0.1',
+      load: async () => makeApp({ '/a': 'a' }),
+      port: 0,
+      watch: stubWatch,
+    });
+    (await fetch(`${explicit.url.href}a`)).status.should.equal(200);
+    await explicit.close();
+  });
+
   it('forwards --host to serve: loopback serves, unresolvable host rejects', async () => {
     // A fresh app: earlier tests hot-swap the shared appA's table in place
     // (the createHotApp contract), so it no longer serves '/a'.

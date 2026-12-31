@@ -113,7 +113,7 @@ get(app, '/me', jwtAuth({ secret }), (ctx) => json(ctx, ctx.state.jwt));
 
 ```ts
 use(app, async (ctx, next) => {
-  await next();                 // 这里 ctx.res 保证已存在 —— 500 也包括
+  await next();                 // ctx.res is guaranteed set here — 500s included
   ctx.res.headers.set('x-request-id', ctx.state.requestId ?? '');
 });
 ```

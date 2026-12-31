@@ -6,7 +6,7 @@
 
 ```ts
 import { serve } from 's200/bun';
-const server = serve(app, { port: 3000 });   // 同步 —— Bun.serve 是同步的
+const server = serve(app, { port: 3000 });   // synchronous — Bun.serve is sync
 console.log(server.url);                      // http://localhost:3000
 await server.close();
 ```

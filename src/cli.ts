@@ -52,7 +52,7 @@ dev options:
   entry     app module exporting the app as a named export "app", as
             default, or via a createApp() call (default ./app.ts)
   --port    listen port (default $PORT or 3000; 0 picks a free port)
-  --host    listen host (default: all interfaces)
+  --host    listen host (default: 127.0.0.1, loopback only)
   --watch   extra directory to watch for reloads (repeatable; the entry's
             directory is always watched)
   --env-file  dotenv-style file loaded into process.env before the entry
@@ -229,7 +229,8 @@ export type RunDevOptions = {
   readonly load?: () => Promise<App>;
   /** Port override — the `--port` flag wins over this, `$PORT` sits last. */
   readonly port?: number;
-  /** Listen host override — the `--host` flag wins over this. */
+  /** Listen host override — the `--host` flag wins over this (default
+   * `127.0.0.1`: the dev server binds loopback only unless told otherwise). */
   readonly host?: string;
   /** Extra directories to watch in addition to the entry's directory. */
   readonly watchDirs?: readonly string[];
@@ -438,7 +439,7 @@ export async function runDev(
   assertTypeScriptEntrySupported(parsed.entry);
   const port = parsed.port ?? opts.port ?? Number(process.env.PORT ?? 3000);
   assertPort(port);
-  const host = parsed.host ?? opts.host;
+  const host = parsed.host ?? opts.host ?? '127.0.0.1';
   const hints = parsed.hints ?? opts.hints ?? true;
   const overlay = parsed.overlay ?? opts.overlay ?? false;
   const baseLoader = opts.load ?? loadFromEntry(parsed.entry);

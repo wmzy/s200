@@ -5,7 +5,7 @@ import type { Supervisor } from '../src/executor';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { connect } from 'node:net';
+import { connect, createServer as createNetServer } from 'node:net';
 
 import { afterAll, afterEach, describe, it } from 'vitest';
 
@@ -181,7 +181,13 @@ describe('executor: thread shards', () => {
     async () => {
       const entry = writeCookieEntry('thread-cookies');
       const port = randomPort();
-      const supervisor = runShards([{ spec: heavySpec, executor: { kind: 'thread', entry }, port }]);
+      const supervisor = runShards([
+        {
+          spec: { ...heavySpec, policy: { memoryMb: 32 } },
+          executor: { kind: 'thread', entry },
+          port,
+        },
+      ]);
       active.push(supervisor);
 
       await supervisor.start();
@@ -220,8 +226,14 @@ describe('executor: thread shards', () => {
       crashed.should.equal(true);
       await until(() => supervisor.units()[0]!.restarts === 1, 8000, 'restart counted');
 
-      // Backoff (100ms first) elapses, the port keeps answering, the next
-      // request spawns a fresh worker and gets served.
+      // Backoff (100ms first) elapses and arms the next lazy spawn before
+      // any client connects — the unit returns to 'spawning', not 'ready'.
+      await until(
+        () => supervisor.units()[0]!.state === 'spawning',
+        8000,
+        'restart armed'
+      );
+      // The next request spawns a fresh worker and gets served.
       const recovered = await fetchOk(ping, 8000);
       (await recovered.json()).should.deep.equal({ pong: true });
       spawnCount(marker).should.be.greaterThan(1);
@@ -231,6 +243,44 @@ describe('executor: thread shards', () => {
       supervisor.units()[0]!.state.should.equal('stopped');
     }
   );
+
+  it('allocates a default port when none is supplied and closes it on stop', { timeout: 20000 }, async () => {
+    const { entry } = writeEntry('thread-default-port');
+    const supervisor = runShards([{ spec: heavySpec, executor: { kind: 'thread', entry } }]);
+    active.push(supervisor);
+    await supervisor.start();
+    const port = supervisor.units()[0]!.port!;
+    port.should.be.greaterThanOrEqual(31000);
+    spawnCount(join(dir, 'thread-default-port.marker')).should.equal(0);
+    await supervisor.stop();
+    supervisor.units()[0]!.state.should.equal('stopped');
+    (await portClosed(port)).should.equal(true);
+  });
+
+  it('marks a listen failure as failed and self-heals after a rebind', { timeout: 20000 }, async () => {
+    const { entry } = writeEntry('thread-port-conflict');
+    const blocker = createNetServer();
+    await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+    const address = blocker.address();
+    const port = typeof address === 'object' && address !== null ? address.port : 0;
+    const supervisor = runShards([{ spec: heavySpec, executor: { kind: 'thread', entry }, port }]);
+    active.push(supervisor);
+    try {
+      await supervisor.start();
+      const failed = supervisor.units()[0]!;
+      failed.state.should.equal('failed');
+      failed.restarts.should.equal(1);
+      String(failed.lastError ?? '').should.contain('EADDRINUSE');
+      // The restart timer fires while the port is still taken, rebinds,
+      // fails again, and backs off without ever losing the first error.
+      await until(() => supervisor.units()[0]!.restarts >= 2, 8000, 'rebind failure counted');
+      String(supervisor.units()[0]!.lastError ?? '').should.contain('EADDRINUSE');
+      await supervisor.stop();
+      supervisor.units()[0]!.state.should.equal('stopped');
+    } finally {
+      blocker.close();
+    }
+  });
 
   it('surfaces a broken entry as a failed unit with the boot error, and stops cleanly', { timeout: 20000 }, async () => {
     const broken = join(dir, 'thread-broken.mjs');
@@ -291,6 +341,53 @@ describe('executor: process shards', () => {
     await supervisor.stop();
     supervisor.units()[0]!.state.should.equal('stopped');
     (await portClosed(port)).should.equal(true);
+  });
+
+  it('restarts after an unexpected process exit and serves again', { timeout: 20000 }, async () => {
+    const { entry, marker } = writeEntry('process-restart');
+    const port = randomPort();
+    const supervisor = runShards([{ spec: heavySpec, executor: { kind: 'process', entry }, port }]);
+    active.push(supervisor);
+
+    await supervisor.start();
+    const ping = 'http://127.0.0.1:' + port + '/heavy/ping';
+    (await (await fetchOk(ping, 8000)).json()).should.deep.equal({ pong: true });
+    spawnCount(marker).should.equal(1);
+
+    let crashed = false;
+    try {
+      await fetch('http://127.0.0.1:' + port + '/heavy/die', { method: 'POST' });
+    } catch {
+      crashed = true;
+    }
+    crashed.should.equal(true);
+    await until(() => supervisor.units()[0]!.restarts === 1, 8000, 'process restart counted');
+
+    const recovered = await fetchOk(ping, 10000);
+    (await recovered.json()).should.deep.equal({ pong: true });
+    spawnCount(marker).should.be.greaterThan(1);
+    await until(() => supervisor.units()[0]!.state === 'ready', 8000, 'process unit ready again');
+    await supervisor.stop();
+    supervisor.units()[0]!.state.should.equal('stopped');
+  });
+
+  it('surfaces a broken process entry as a failed unit and stops cleanly', { timeout: 20000 }, async () => {
+    const broken = join(dir, 'process-broken.mjs');
+    writeFileSync(broken, "throw new Error('process entry exploded');\n");
+    const port = randomPort();
+    const supervisor = runShards([
+      { spec: heavySpec, executor: { kind: 'process', entry: broken }, port },
+    ]);
+    active.push(supervisor);
+
+    await supervisor.start();
+    await until(() => supervisor.units()[0]!.restarts >= 1, 8000, 'process failure counted');
+    const failed = supervisor.units()[0]!;
+    String(failed.lastError ?? '').should.contain('process exited unexpectedly');
+    (failed.state === 'failed' || failed.state === 'spawning').should.equal(true);
+    await supervisor.stop();
+    await supervisor.stop();
+    supervisor.units()[0]!.state.should.equal('stopped');
   });
 });
 

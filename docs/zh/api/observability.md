@@ -7,7 +7,7 @@
 经可插拔 `sink`/`format` 每请求一行。状态永远是真实状态 —— 回退**与错误响应**在链内物化，因此 logger 看到每个请求，包括 500。
 
 ```ts
-use(app, logger());   // ISO 时间 方法 路径 状态 耗时
+use(app, logger());   // ISO-time METHOD path status duration
 ```
 
 `LoggerOptions`：
@@ -96,8 +96,8 @@ NestJS 风格的版本协商闸门。两种携带在头里的策略；解析出�
 
 ```ts
 use(app, apiVersion({ versions: ['1', '2'], default: '1' }));
-// header 策略：  x-api-version: 2
-// mediaType 策略：Accept: application/vnd.api+json;version=2
+// header strategy:  x-api-version: 2
+// mediaType strategy: Accept: application/vnd.api+json;version=2
 ```
 
 `ApiVersionOptions`：

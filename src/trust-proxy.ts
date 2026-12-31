@@ -94,7 +94,14 @@ export function trustProxy(options: TrustProxyOptions = {}): Middleware {
     }
     if (host !== undefined && host !== '') {
       try {
-        ctx.url.host = host;
+        // Parse the forwarded authority whole: assigning `url.host` alone
+        // keeps the current port when the forwarded host omits one (URL
+        // setters only patch the components present), which would leak an
+        // internal `:3000` (or override the public default port) into
+        // `ctx.url.origin` — breaking origin checks and absolute links.
+        const forwarded = new URL(`${ctx.url.protocol}//${host}`);
+        ctx.url.hostname = forwarded.hostname;
+        ctx.url.port = forwarded.port;
       } catch {
         // A malformed forwarded host is ignored — the proxy-facing URL
         // stays, rather than throwing the request away on a header.

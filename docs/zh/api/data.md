@@ -8,10 +8,10 @@
 
 ```ts
 use(app, cache({ ttl: 60, max: 1000 }));
-use(app, cache({ store: redisCacheStore }));   // 跨实例共享
+use(app, cache({ store: redisCacheStore }));   // shared store across instances
 ```
 
-默认安全：仅 `GET` 的 200 且带体的响应被存储；携带 `Set-Cookie` 的响应永不缓存（缓存的会话 cookie 将会话泄漏），携带 `Authorization` 的请求永不被服务，请求的 `Cache-Control: no-cache` 强制重新验证。体在存储前被克隆，因此对发起请求的响应交付不受影响。
+默认安全：仅 `GET` 的 200 且带体的响应被存储；携带 `Set-Cookie` 的响应永不缓存（缓存的会话 cookie 将会话泄漏），携带 `Authorization` 或 `Cookie` 的请求永不被服务或存储（`cacheCookies: true` 允许携带 cookie 的请求参与 —— 仅当响应公开且不依赖 cookie，或 `key` 包含 cookie 身份时），请求的 `Cache-Control: no-cache` 强制重新验证。携带 `Vary` 或 `Cache-Control: no-store` 的响应不存储。体在存储前被克隆，因此对发起请求的响应交付不受影响。
 
 `CacheOptions`：
 
@@ -23,6 +23,7 @@ use(app, cache({ store: redisCacheStore }));   // 跨实例共享
 | `methods` | `['GET']` | 从缓存服务的方法 |
 | `key` | `` `${method} ${pathname}${search}` `` | 自定义缓存键 `(ctx) => string` |
 | `skip` | — | 额外跳过谓词（每次查找与存储前运行） |
+| `cacheCookies` | `false` | 允许携带 `Cookie` 头的请求被服务/存储（默认与 `Authorization` 一样跳过）；仅当响应公开且不依赖 cookie，或 `key` 包含 cookie 身份时才安全 |
 | `store` | 有界进程内 Map，命中时刷新 | `CacheStore`（见下） —— 跨实例共享缓存 |
 | `now` | `Date.now` | 时钟覆盖（测试、确定性重放）—— 毫秒 epoch，驱动每次读取的过期判定与存储的刷新截止时间 |
 
@@ -50,7 +51,7 @@ get(app, '/assets/main.9f3c.js', (ctx) =>
 ```ts
 import { parseEnv, createConfig } from 's200/config';
 const { valid } = createConfig(schema, { ...parseEnv(await readFile('.env', 'utf8')), ...process.env });
-// valid: schema.types.output —— 从此完全带类型
+// valid: schema.types.output — fully typed from here on
 ```
 
 | 函数 | 含义 |
@@ -103,7 +104,7 @@ const scheduler = createScheduler({ onError: (err, expr) => console.error(expr, 
 scheduler.cron('*/5 * * * *', () => cleanup());
 scheduler.interval(60_000, () => heartbeat());
 scheduler.start();
-await scheduler.stop();   // 取消所有定时器，等待在途运行
+await scheduler.stop();   // cancels all timers, waits for the in-flight run
 ```
 
 `createScheduler(options?)` → `Scheduler`：

@@ -100,6 +100,37 @@ describe('createSession', function () {
     tool.close();
   });
 
+  it('deep-copies session data in the default store so nested mutations do not leak', async function () {
+    const tool = createSession({ secret: 'sekret' });
+    const app = createApp();
+    use(app, tool.middleware);
+    get(app, '/seed', (ctx) => {
+      const profile = { tags: ['a'], meta: { visits: 0 } };
+      sessionOf(ctx).set('profile', profile);
+      return new Response('set');
+    });
+    get(app, '/read', (ctx) => {
+      const profile = sessionOf(ctx).get('profile') as {
+        tags: string[];
+        meta: { visits: number };
+      };
+      const snapshot = structuredClone(profile);
+      // Read-only nested mutation (no set/delete/clear/touch) must neither
+      // persist nor mutate the store's copy.
+      profile.tags.push('leaked');
+      profile.meta.visits += 1;
+      return Response.json(snapshot);
+    });
+
+    const seeded = await request(app, '/seed');
+    const cookie = { headers: { cookie: cookieHeader(seeded) } };
+    const first = await request(app, '/read', cookie);
+    (await first.json()).should.deep.equal({ tags: ['a'], meta: { visits: 0 } });
+    const second = await request(app, '/read', cookie);
+    (await second.json()).should.deep.equal({ tags: ['a'], meta: { visits: 0 } });
+    tool.close();
+  });
+
   it('leaves no Set-Cookie on requests that only read', async function () {
     const tool = createSession({ secret: 'sekret' });
     const app = createApp();
