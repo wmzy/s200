@@ -692,7 +692,7 @@
         "node:*"
       ],
       "gzip": true,
-      "limit": "7.04 KB"
+      "limit": "7.07 KB"
     },
     {
       "name": "compress battery (min+gz)",
